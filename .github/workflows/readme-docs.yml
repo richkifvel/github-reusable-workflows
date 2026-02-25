@@ -45,12 +45,12 @@ jobs:
 
       - name: Publish (Dry Run) 👟
         if: ${{ inputs.dry_run == true }}
-        uses: readmeio/rdme@v8
+        uses: readmeio/rdme@v10
         with:
           rdme: docs ${{ inputs.readme_docs_path }} --dry-run --key=${{ secrets.README_API_KEY }} --version=${{ inputs.readme_docs_version }}
 
       - name: Publish 🚀
         if: ${{ inputs.dry_run == false }}
-        uses: readmeio/rdme@v8
+        uses: readmeio/rdme@v10
         with:
           rdme: docs ${{ inputs.readme_docs_path }} --key=${{ secrets.README_API_KEY }} --version=${{ inputs.readme_docs_version }}

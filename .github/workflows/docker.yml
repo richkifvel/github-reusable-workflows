@@ -105,7 +105,7 @@ jobs:
 
       - name: Setup .NET Core
         if: ${{ inputs.CREATE_COMMON_ASSEMBLY_INFO }}
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "6.0.x"
 

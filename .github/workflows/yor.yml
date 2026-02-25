@@ -31,7 +31,7 @@ jobs:
           skip_tags: git_org,git_last_modified_at,git_last_modified_by,git_modifiers,git_commit
           commit_changes: false
       
-      - uses: stefanzweifel/git-auto-commit-action@v4
+      - uses: stefanzweifel/git-auto-commit-action@v7
         if: steps.check-tf.outputs.changed == 'true'
         with:
           commit_message: "chore: yor tags"

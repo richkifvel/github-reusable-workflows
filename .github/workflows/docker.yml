@@ -129,7 +129,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Configure AWS credentials for ECR
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6.0.0
         with:
           aws-region: ${{ inputs.AWS_REGION }}
           role-to-assume: arn:aws:iam::${{ inputs.AWS_ACCOUNT_ID }}:role/github-actions-ecr-push
@@ -183,7 +183,7 @@ jobs:
 
       - name: Configure AWS Credentials for Docker test
         if: ${{ inputs.TEST_DOCKER_IMAGE }}
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6.0.0
         id: docker-creds
         with:
           aws-region: ${{ inputs.AWS_REGION }}

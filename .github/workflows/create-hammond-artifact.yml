@@ -245,7 +245,7 @@ jobs:
         run: echo "WORKFLOW_NAME=$(echo $WORKFLOW_NAME |  sed -E 's/[ &]/-/g')" >> $GITHUB_OUTPUT
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6.0.0
         with:
           aws-region: ${{ env.AWS_REGION }}
           role-to-assume: arn:aws:iam::${{ matrix.ACCOUNT_ID }}:role/hammond-s3-upload

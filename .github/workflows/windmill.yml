@@ -100,7 +100,7 @@ jobs:
           GH_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6.0.0
         with:
           aws-region: eu-west-1
           role-to-assume: arn:aws:iam::${{ env.WMILL_ACCOUNT_ID }}:role/windmill-github-actions-deployer

@@ -70,7 +70,7 @@ jobs:
         run: echo "::set-output name=WORKFLOW_NAME::$(echo $WORKFLOW_NAME | sed 's/ /-/g')"
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v1.7.0
+        uses: aws-actions/configure-aws-credentials@v6.0.0
         with:
           aws-region: ${{ env.AWS_REGION }}
           role-to-assume: arn:aws:iam::774727431470:role/jurassic_park_s3

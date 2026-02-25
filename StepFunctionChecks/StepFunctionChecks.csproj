@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net8.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <LangVersion>latest</LangVersion>
+        <RootNamespace>StepFunctionChecks</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <!-- CommandLineParser used for parsing command line arguments instead of reinventing the wheel -->
+        <PackageReference Include="CommandLineParser" Version="2.9.1"/>
+        <!-- Newtonsoft.Json used for JSON parsing instead of System.Text.Json
+             due to support for JSON Path and exposed line numbers -->
+        <PackageReference Include="Newtonsoft.Json" Version="13.0.3"/>
+        <!-- Octokit is the GitHub API's SDK used for writing warning annotations on pull requests -->
+        <PackageReference Include="Octokit" Version="7.1.0"/>
+        <!-- Used as a sort of Result monad for resturning either a JSON item or a warning -->
+        <PackageReference Include="OneOf" Version="3.0.263" />
+        <!-- Serverless Framework defines Step Functions in YAML instead of JSON -->
+        <PackageReference Include="YamlDotNet" Version="13.4.0" />
+        <!-- Used to find locations in a file from the structured path of Step Function state objects -->
+        <PackageReference Include="gstocco.YamlDotNet.YamlPath" Version="1.0.20" />
+    </ItemGroup>
+
+</Project>

@@ -1,0 +1,63 @@
+name: Check Risk Register Link
+on:
+    pull_request:
+
+jobs:
+    check-risk-register-link:
+        runs-on: ubuntu-latest
+        steps:
+        - name: Check PR description for risk register link
+          shell: python {0}
+          env:
+            PULL_REQUEST_DESCRIPTION_BODY: ${{ github.event.pull_request.body }}
+            PULL_REQUEST_AUTHOR: ${{ github.event.pull_request.user.login }}
+            REPO_FULL_NAME: ${{ github.event.pull_request.head.repo.full_name }}
+          run: |
+            import os
+
+            pull_request_description = os.environ["PULL_REQUEST_DESCRIPTION_BODY"]
+            author = os.environ["PULL_REQUEST_AUTHOR"]
+            repo = os.environ["REPO_FULL_NAME"]
+
+            authors_to_skip = ["fundapps-ci-cd", "dependabot", "dependabot[bot]"]
+            repos_to_skip = ["fundapps/Rules", "fundapps/Rules", "fundapps/fundapps.github.io", "fundapps/PolicyDocs", "fundapps/dinolytics", "fundapps/RapptrDemo", "fundapps/Scripts", "fundapps/jurassic-park", "fundapps/Notion2Slack", "fundapps/ReadMeDocs", "fundapps/TakeoverPanels"]
+
+            if repo in repos_to_skip:
+                print("Skipping check for repo: {}".format(repo))
+                exit(0)
+            if author in authors_to_skip:
+                print("Skipping check for author: {}".format(author))
+                exit(0)
+
+            def lines_that_look_like_ra_links(pr_body):
+                lines = pr_body.split("\n")
+                lines_that_might_be_ra_links = []
+                for line in lines:
+                    prefix = line.split(":")[0]
+                    if line.find("notion.so/fundapps/") and prefix.lower() in ["ra", "risk", "risk analysis", "risk-analysis"]:
+                        lines_that_might_be_ra_links.append(line)
+                        print("Found a risk analysis link")
+                        print(line)
+                    if line.find("https://fundapps.slack.com") and prefix.lower() == "support":
+                        lines_that_might_be_ra_links.append(line)
+                        print("Found a support link")
+                        print(line)
+                if len(lines_that_might_be_ra_links) > 0:
+                    exit(0)
+                else:
+                    exit("Risk assessment or support link not found. See the PR comment for help.")
+            
+            lines_that_look_like_ra_links(pull_request_description)
+        - name: Comment on PR if risk analysis link is missing
+          if: failure() 
+          uses: mshick/add-pr-comment@v2
+          with:
+            message: |
+                It looks like you forgot to add a link to the risk analysis document in the PR description.
+                Please add a link to your risk analysis in notion, with a prefix of `risk: ` on the same line.
+                For example:
+                > risk: https://notion.so/fundapps/my-risky-risky-risk-analysis
+
+                If this PR is part of a support workflow, you can also use the `support: ` prefix string with a link to slack thread to pass this check:
+                > support: https://fundapps.slack.com/archives/CKJ1L0F51/p1698318209479869
+

@@ -1,0 +1,236 @@
+name: Docker build and push to ECR
+
+on:
+  workflow_call:
+    inputs:
+      IMAGE_NAME:
+        required: true
+        type: string
+      CONTEXT:
+        required: false
+        type: string
+        default: .
+      PATH_TO_DOCKERFILE:
+        required: false
+        type: string
+        description: Full path to the Dockerfile.
+      AWS_ACCOUNT_ID:
+        required: false
+        type: string
+        default: "602308976211"
+        description: ID of the AWS account. Defaults to the CICD Account.
+      AWS_REGION:
+        required: false
+        type: string
+        default: eu-west-1
+      PLATFORMS:
+        required: false
+        type: string
+        default: linux/amd64
+      BUILD_ARGS:
+        required: false
+        type: string
+        description: 'List of build-time variables. Do not add COMMIT-SHA or DD_GIT_COMMIT_SHA here, use the GIT_COMMIT_SHA input.'
+      GIT_COMMIT_SHA:
+        required: true
+        description: "This input ensure new images are built between beta and prod deployments & mitigates the risk of accidental removal of Prod images due to beta & prod tags being applied to a single image."
+        type: string
+      VERSION:
+        required: false
+        description: "Version of the artifact to create."
+        type: string
+      IS_BETA:
+        required: false
+        description: "Is this a beta release?"
+        type: boolean
+      CREATE_COMMON_ASSEMBLY_INFO:
+        required: false
+        description: "Should we generate common assembly info?"
+        type: boolean
+      EXTRA_TAG:
+        required: false
+        description: "Extra tag for the docker image"
+        type: string
+      ENABLE_CACHE:
+        required: false
+        description: "Cache the docker layers in the GHA action cache"
+        type: boolean
+        default: true
+      TEST_IAM_ROLE:
+        required: false
+        description: "IAM role to assume for docker tests"
+        type: string        
+      TEST_DOCKER_IMAGE:
+        required: false
+        description: "Test the Docker image after creation and before pushing"
+        type: boolean
+        default: false
+      TEST_PLATFORM:
+        required: false
+        description: "Specify the platform to use when testing the Docker image, only one platform can be used for testing"
+        type: string
+        default: linux/amd64
+      PUSH_TO_GITHUB_CONTAINER_REGISTRY:
+        required: false
+        description: "If true: pushes the image to the GitHub Container Registry"
+        type: boolean
+        default: false
+    secrets:
+      GITHUB_NUGET_TOKEN:
+        required: false
+      GEMFURY_RO_TOKEN:
+        description: 'Gemfury read-only token for authenticating with private Python/npm packages'
+        required: false
+      NPM_TOKEN:
+        description: 'NPM token for authenticating with private npm registries'
+        required: false
+
+    outputs:
+      digest:
+        description: "Digest output"
+        value: ${{ jobs.docker-build-and-push.outputs.digest }}
+
+jobs:
+  docker-build-and-push:
+    name: Docker Build and Push to ECR
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      digest: ${{ steps.build-image.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET Core
+        if: ${{ inputs.CREATE_COMMON_ASSEMBLY_INFO }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "6.0.x"
+
+      - name: Setup dotnet tools
+        if: ${{ inputs.CREATE_COMMON_ASSEMBLY_INFO }}
+        run: echo "${HOME}/.dotnet/tools" >> $GITHUB_PATH
+
+      - name: Set Assembly Info
+        if: ${{ inputs.CREATE_COMMON_ASSEMBLY_INFO }}
+        run: |
+            dotnet tool restore
+            dotnet paket restore --group build
+            cp src/CommonAssemblyInfo.default.cs src/CommonAssemblyInfo.cs
+        env:
+          VERSION: ${{ inputs.VERSION }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Configure AWS credentials for ECR
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ inputs.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ inputs.AWS_ACCOUNT_ID }}:role/github-actions-ecr-push
+          role-session-name: "${{ inputs.IMAGE_NAME }}@${{ github.event.repository.name }}"
+  
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Login to GitHub Container Registry
+        if: ${{ inputs.PUSH_TO_GITHUB_CONTAINER_REGISTRY }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_NUGET_TOKEN }}
+
+      - name: Metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: |
+            ${{ steps.login-ecr.outputs.registry }}/${{ inputs.IMAGE_NAME }}
+            ${{ inputs.PUSH_TO_GITHUB_CONTAINER_REGISTRY && format('ghcr.io/fundapps/{0}', inputs.IMAGE_NAME) || '' }} 
+          tags: |
+            type=raw,value=${{ inputs.VERSION }}
+            type=raw,value=${{ inputs.IS_BETA && 'beta' || 'prod' }}-${{ inputs.VERSION }}
+            type=raw,value=${{ inputs.EXTRA_TAG }},enable=${{ inputs.EXTRA_TAG && 'true' || 'false' }}
+            
+      - name: Build and export Docker image
+        if: ${{ inputs.TEST_DOCKER_IMAGE }}
+        id: build-image
+        uses: docker/build-push-action@v6
+        with:
+          load: true
+          build-args: |
+            ${{ inputs.BUILD_ARGS }}
+            DD_GIT_COMMIT_SHA=${{ inputs.GIT_COMMIT_SHA }}
+            ${{ secrets.GEMFURY_RO_TOKEN && format('GEMFURY_RO_TOKEN={0}', secrets.GEMFURY_RO_TOKEN) || '' }}
+            ${{ secrets.NPM_TOKEN && format('NPM_TOKEN={0}', secrets.NPM_TOKEN) || '' }}
+          context: ${{ inputs.CONTEXT }}
+          file: ${{ inputs.PATH_TO_DOCKERFILE }}
+          push: false
+          cache-from: ${{ inputs.ENABLE_CACHE && 'type=gha' || '' }}
+          cache-to: ${{ inputs.ENABLE_CACHE && 'type=gha,mode=max' || '' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          platforms: ${{ inputs.TEST_PLATFORM }}
+          provenance: false
+          secrets: |
+            "GITHUB_TOKEN=${{ secrets.GITHUB_NUGET_TOKEN }}"
+
+      - name: Configure AWS Credentials for Docker test
+        if: ${{ inputs.TEST_DOCKER_IMAGE }}
+        uses: aws-actions/configure-aws-credentials@v4
+        id: docker-creds
+        with:
+          aws-region: ${{ inputs.AWS_REGION }}
+          role-to-assume: ${{ inputs.TEST_IAM_ROLE }}
+          role-session-name: "${{ inputs.IMAGE_NAME }}@${{ github.event.repository.name }}"
+          output-credentials: true
+          
+      - name: Extract first tag
+        id: extract-tag
+        run: |
+          TAGS=$(echo "${{ steps.meta.outputs.tags }}" | tr '\n' ' ')
+          TAG=$(echo "$TAGS" | awk '{print $1}')
+          echo "Sanitized tags: $TAGS"
+          echo "Selected tag: $TAG"
+          echo "tag=$TAG" >> $GITHUB_ENV 
+          
+      - name: Test
+        if: ${{ inputs.TEST_DOCKER_IMAGE }}
+        run: |
+          docker run --rm \
+          -e TEST_MODE=true \
+          -e AWS_REGION=${{ inputs.AWS_REGION }} \
+          -e AWS_ACCESS_KEY_ID=${{ steps.docker-creds.outputs.aws-access-key-id }} \
+          -e AWS_SECRET_ACCESS_KEY=${{ steps.docker-creds.outputs.aws-secret-access-key }} \
+          -e AWS_SESSION_TOKEN=${{ steps.docker-creds.outputs.aws-session-token }} \
+          ${{ env.tag }}
+
+      - name: Build and push image to Amazon ECR
+        id: push-image
+        uses: docker/build-push-action@v6
+        with:
+          build-args: |
+            ${{ inputs.BUILD_ARGS }}
+            DD_GIT_COMMIT_SHA=${{ inputs.GIT_COMMIT_SHA }}
+            ${{ secrets.GEMFURY_RO_TOKEN && format('GEMFURY_RO_TOKEN={0}', secrets.GEMFURY_RO_TOKEN) || '' }}
+            ${{ secrets.NPM_TOKEN && format('NPM_TOKEN={0}', secrets.NPM_TOKEN) || '' }}
+          context: ${{ inputs.CONTEXT }}
+          file: ${{ inputs.PATH_TO_DOCKERFILE }}
+          push: true
+          cache-from: ${{ inputs.ENABLE_CACHE && 'type=gha' || '' }}
+          cache-to: ${{ inputs.ENABLE_CACHE && 'type=gha,mode=max' || '' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          platforms: ${{ inputs.PLATFORMS }}
+          provenance: false
+          secrets: |
+            "GITHUB_TOKEN=${{ secrets.GITHUB_NUGET_TOKEN }}"
+
+      - name: Logout of Amazon ECR
+        if: always()
+        run: docker logout ${{ steps.login-ecr.outputs.registry }}

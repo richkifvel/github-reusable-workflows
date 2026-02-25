@@ -1,0 +1,95 @@
+name: Hammond
+
+env:
+  AWS_REGION: eu-west-1
+  ROLE_NAME: hammond-s3-upload
+
+on:
+  workflow_call:
+    inputs:
+      ARTIFACT_NAME:
+        default: artifact
+        required: false
+        description: "The name of the artifact"
+        type: string
+      ARTIFACT_EXTENSION:
+        default: zip
+        required: false
+        description: "The extension of the artifact"
+        type: string
+      APPLICATION:
+        required: false
+        description: "Specify an application name. Useful for monorepos where multiple applications come from 1 repo"
+        type: string
+
+jobs:
+  upload:
+    strategy:
+      matrix:
+        include:
+          - stage: dev
+            account_id: 325722114539
+            bucket_name: hammond-primary-aware-tuna
+          - stage: prod
+            account_id: 105043308166
+            bucket_name: hammond-primary-casual-termite
+    runs-on: ubuntu-latest
+    name: ${{ matrix.stage }} Upload Release Artifact to S3
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+      - name: Dump GitHub context
+        env:
+          GITHUB_CONTEXT: ${{ toJson(github) }}
+        run: echo "$GITHUB_CONTEXT"
+      - name: Set Repo Var
+        run: |
+          echo repo=$(echo ${{ github.repository }} | sed -e "s#fundapps/##") >> $GITHUB_ENV
+      - name: Set Application Var
+        run: |
+          if [ ${{ inputs.APPLICATION }} == ""]; then
+            echo "No Application input provided, using repo name instead"
+            echo "application=${{ env.repo }}" >> $GITHUB_ENV
+          else
+            echo "Application input provided"
+            echo "application=${{ inputs.APPLICATION }}" >> $GITHUB_ENV
+          fi
+      - name: Get Release Info
+        run: |
+          Tags="{\"repository\": \"${{ env.repo }}\", \
+                 \"application\": \"${{ env.application }}\", \
+                 \"tag_name\": \"${{ github.ref_name || github.event.release.tag_name }}\", \
+                 \"commit\": \"${{ github.sha }}\", \
+                 \"is_prerelease\": \"${{ github.event.release.prerelease }}\", \
+                 \"branch_name\": \"${{ github.event.release.target_commitish }}\"}"
+
+          tag_string=$(echo $Tags | jq -r tostring)
+
+          echo $tag_string
+
+          echo "TAGS=$tag_string" >> $GITHUB_ENV
+
+      - name: Download artifact
+        run: |
+          gh release download ${{ github.event.release.tag_name }} --pattern ${{ inputs.ARTIFACT_NAME }}.${{ inputs.ARTIFACT_EXTENSION }}
+          mv ${{ inputs.ARTIFACT_NAME }}.${{ inputs.ARTIFACT_EXTENSION }} ${{ inputs.ARTIFACT_NAME }}-${{ github.event.release.tag_name }}.${{ inputs.ARTIFACT_EXTENSION }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set IAM session name
+        id: set-iam-session-name
+        env:
+          WORKFLOW_NAME: ${{ github.workflow }}
+        run: echo "::set-output name=WORKFLOW_NAME::$(echo $WORKFLOW_NAME | sed 's/ /-/g')"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v1.7.0
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ matrix.ACCOUNT_ID }}:role/${{ env.ROLE_NAME  }}
+          role-session-name: ${{ github.event.repository.name }}@${{ steps.set-iam-session-name.outputs.WORKFLOW_NAME }}
+
+      - name: Upload to S3
+        run: |
+          aws s3 cp ${{ inputs.ARTIFACT_NAME }}-${{ github.event.release.tag_name }}.zip s3://${{ matrix.BUCKET_NAME }}/${{ env.application }}/artifact-${{ github.event.release.tag_name }}.zip --metadata '${{ env.TAGS }}'
+          aws s3api put-object-tagging --bucket ${{ matrix.BUCKET_NAME }} --key ${{ env.application }}/artifact-${{ github.event.release.tag_name }}.zip --tagging '{"TagSet":[{"Key": "last_successful_deploy_stage", "Value": "none"}]}'

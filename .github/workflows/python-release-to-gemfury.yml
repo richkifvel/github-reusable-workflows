@@ -1,0 +1,31 @@
+name: Release to GemFury
+
+on:
+  workflow_call:
+    inputs:
+      directory:
+        required: true
+        type: string
+    secrets:
+      GEMFURY_PUSH_TOKEN:
+        required: true
+
+jobs:
+  gemfury_release:
+    name: GemFury Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.x"
+      - name: Build and Push
+        working-directory: ${{ inputs.directory }}
+        run: |
+          python -m pip install --upgrade pip
+          pip install poetry
+          poetry config repositories.gemfury https://pypi.fury.io/fundapps/
+          poetry config http-basic.gemfury ${{ secrets.GEMFURY_PUSH_TOKEN }} NOPASS
+          poetry publish --build --repository gemfury

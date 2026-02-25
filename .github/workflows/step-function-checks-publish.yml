@@ -1,0 +1,102 @@
+name: Publish Step Function Checks
+
+on:
+  pull_request:
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      new_tag: ${{ steps.tag.outputs.new_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Bump version and push tag
+        id: tag
+        uses: anothrNick/github-tag-action@1.67.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WITH_V: false
+          PRERELEASE: true
+
+  dotnet-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup .NET Core SDK 8.x
+        uses: actions/setup-dotnet@v3
+        with:
+          dotnet-version: "8.x"
+      - name: Test
+        run: dotnet test StepFunctionChecks
+
+  release:
+    runs-on: ubuntu-latest
+    needs:
+      - version
+      - dotnet-test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Flags
+        run: |
+          if [[ "$REF" == 'refs/heads/main' ]]
+          then
+              echo "prerelease_flag=" >> $GITHUB_ENV
+              echo "branch=main" >> $GITHUB_ENV
+          else
+              echo "prerelease_flag=--prerelease" >> $GITHUB_ENV
+              echo "branch=${{ github.event.pull_request.head.ref }}" >> $GITHUB_ENV
+          fi
+        env:
+          REF: ${{ github.ref }}
+
+      - name: Create Release
+        if: github.ref != 'refs/heads/main'
+        run: gh release create ${{ needs.version.outputs.new_tag }} --title ${{ needs.version.outputs.new_tag }} ${{ env.prerelease_flag }} --target ${{ github.head_ref || github.ref_name }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
+
+      - name: Find Release Comment
+        uses: peter-evans/find-comment@v2
+        id: release-comment
+        with:
+          issue-number: ${{ github.event.pull_request.number }}
+          comment-author: "github-actions[bot]"
+          body-includes: "#### Current Release:"
+
+      - name: Create or Update Release Comment
+        uses: peter-evans/create-or-update-comment@v2
+        with:
+          comment-id: ${{ steps.release-comment.outputs.comment-id }}
+          issue-number: ${{ github.event.pull_request.number }}
+          body: |
+            #### Current Release:
+            ```
+            ${{ needs.version.outputs.new_tag }}
+            ```
+            ```
+            👤  Pusher: @${{ github.actor }}
+            👷‍♂️  Workflow: ${{ github.workflow }}
+            🎬  Action: ${{ github.event_name }}
+            #️⃣  Commit Hash: ${{ github.sha }}
+            ```
+          edit-mode: replace
+
+  dotnet-publish:
+    runs-on: ubuntu-latest
+    needs:
+      - version
+      - dotnet-test
+      - release
+    permissions:
+      packages: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upload artifact to release
+        run: |
+          zip -r StepFunctionChecks.zip StepFunctionChecks
+          gh release upload ${{ needs.version.outputs.new_tag }} StepFunctionChecks.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}

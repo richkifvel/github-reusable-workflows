@@ -1,0 +1,11 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: github-workflows
+  annotations:
+    github.com/project-slug: fundapps/github-workflows
+    backstage.io/techdocs-ref: url:https://github.com/fundapps/github-workflows
+spec:
+  type: other
+  lifecycle: unknown
+  owner: devx

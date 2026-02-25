@@ -1,0 +1,247 @@
+name: Port PR Comments & Evaluate golden path component structure
+
+on:
+  workflow_call:
+
+jobs:
+  changed-files:
+    runs-on: ubuntu-latest
+    name: Evaluate port services and comment on PR any changes
+    outputs:
+      matrix: ${{ steps.get-identifiers.outputs.identifiers }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get all src files that have changed
+        id: changed-files
+        uses: tj-actions/changed-files@v46.0.1
+        with:
+          matrix: true
+          dir_names: "true"
+          dir_names_max_depth: 2
+      - name: Get list of Port services with changes
+        id: get-identifiers
+        if: steps.changed-files.outputs.any_changed == 'true'
+        env:
+          CHANGED_DIRS: ${{ steps.changed-files.outputs.all_changed_and_modified_files }}
+        shell: python
+        run: |
+          import os
+          import yaml
+          import json
+
+          changed_dirs = json.loads(os.getenv('CHANGED_DIRS', '[]'))
+          identifiers = []
+          for dir in changed_dirs:
+              dirs_to_ignore = ["src", ".", ".github/workflows"]
+              if dir in dirs_to_ignore:
+                  continue
+              if os.path.isdir(dir):
+                  for root, _, files in os.walk(dir):
+                      if "port.yml" in files:
+                          file_path = os.path.join(root, "port.yml")
+                          with open(file_path, 'r') as f:
+                              try:
+                                  data = yaml.safe_load(f)
+                                  identifier = data.get('identifier')
+                                  if identifier:
+                                      print(f"File: {file_path}")
+                                      print(f"Identifier: {identifier}")
+                                      identifiers.append(identifier)
+                                  else:
+                                      print(f"File: {file_path}")
+                                      print("Identifier property not found")
+                              except yaml.YAMLError as exc:
+                                  print(f"Error parsing YAML file {file_path}: {exc}")
+              else:
+                  print(f"Directory {dir} does not exist")
+
+          json_identifiers = json.dumps(identifiers)
+
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as fh:
+            print(f'identifiers={json_identifiers}', file=fh)
+      - name: Run golden path component structure checks
+        if: steps.changed-files.outputs.any_changed == 'true' && github.ref_name == github.event.repository.default_branch
+        env:
+          CHANGED_DIRS: ${{ steps.changed-files.outputs.all_changed_and_modified_files }}
+          CLIENT_ID: ${{ secrets.PORT_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.PORT_CLIENT_SECRET }}
+        shell: python
+        run: |
+          import os
+          import json
+          import requests
+          import logging
+          import yaml
+
+          logging.basicConfig(level=logging.INFO)
+          logger = logging.getLogger(__name__)
+          PORT_CLIENT_ID = os.environ.get("CLIENT_ID")
+          PORT_CLIENT_SECRET = os.environ.get("CLIENT_SECRET")
+          PORT_API_URL = "https://api.getport.io/v1"
+          BLUEPRINT_ID = "service"
+
+
+          def get_port_access_token():
+              credentials = {"clientId": PORT_CLIENT_ID, "clientSecret": PORT_CLIENT_SECRET}
+              response = requests.post(f"{PORT_API_URL}/auth/access_token", json=credentials)
+              return response.json()["accessToken"]
+
+
+          def add_entity_to_port(entity_object, access_token):
+              headers = {
+                  "Content-Type": "application/json",
+                  "Authorization": f"Bearer {access_token}",
+              }
+              response = requests.post(
+                  f"{PORT_API_URL}/blueprints/{BLUEPRINT_ID}/entities?upsert=true&merge=true&create_missing_related_entities=true",
+                  headers=headers,
+                  json=entity_object,
+              )
+              if response.ok:
+                  logger.info("Entity pushed to Port.")
+              else:
+                  logger.error(
+                      f"Failed to add entity to Port. Status code: {response.status_code}, Response: {response.text}"
+                  )
+
+
+          access_token = get_port_access_token()
+          CHANGED_DIRS = json.loads(os.getenv("CHANGED_DIRS", "[]"))
+
+
+          def has_folder(root, service_name, folder_suffix):
+              folder_name = f"FundApps.{service_name}.{folder_suffix}"
+              print(f"Checking for the existence of folder {folder_name}")
+              return os.path.isdir(f"{root}/{folder_name}")
+
+
+          checks = {
+              "contracts": "Contracts",
+              "unit_tests": "Unit.Tests",
+              "integration_tests": "Integration.Tests",
+              "internal": "Internal",
+          }
+
+
+          def run_checks(root, service_name):
+              print(f"Running checks for {service_name}")
+              golden_path_checks = {
+                  check_name: has_folder(root, service_name, folder_suffix)
+                  for check_name, folder_suffix in checks.items()
+              }
+              return golden_path_checks
+
+
+          changed_dirs = CHANGED_DIRS
+          for dir in changed_dirs:
+              if os.path.isdir(dir):
+                  for root, _, files in os.walk(dir):
+                      if "port.yml" in files:
+                          service_name = root.split("/")[-1]
+                          file_path = os.path.join(root, "port.yml")
+                          with open(file_path, 'r') as f:
+                              try:
+                                  data = yaml.safe_load(f)
+                                  identifier = data.get('identifier')
+                              except yaml.YAMLError as exc:
+                                  print(f"Error parsing YAML file {file_path}: {exc}")
+                              golden_path_checks = run_checks(root=root, service_name=service_name)
+                              print(f"Golden Path checks are {golden_path_checks}")
+                              entity = {
+                                  "identifier": identifier,
+                                  "properties": {
+                                      "has_contracts_folder": golden_path_checks["contracts"],
+                                      "has_unit_tests_folder": golden_path_checks["unit_tests"],
+                                      "has_integration_tests_folder": golden_path_checks[
+                                          "integration_tests"
+                                      ],
+                                      "has_internal_folder": golden_path_checks["internal"],
+                                  },
+                              }
+                              add_entity_to_port(entity, access_token)
+                      else:
+                          pass
+
+  get-entity-and-pr-comment:
+      runs-on: ubuntu-latest
+      name: Get Entity
+      needs: changed-files
+      if: ${{ needs.changed-files.outputs.matrix != '[]' && needs.changed-files.outputs.matrix != '' && github.event_name == 'pull_request' }}
+      strategy:
+        matrix:
+          identifier: ${{ fromJson(needs.changed-files.outputs.matrix) }}
+      steps:
+        - id: output-in-python
+          env:
+            ENTITY: ${{ matrix.identifier }}
+            CLIENT_SECRET: ${{ secrets.PORT_CLIENT_SECRET }}
+            CLIENT_ID: ${{ secrets.PORT_CLIENT_ID }}
+          shell: python
+          run: |
+            import os
+            import json
+            import uuid
+            import requests
+            PORT_CLIENT_ID = os.environ.get("CLIENT_ID")
+            PORT_CLIENT_SECRET = os.environ.get("CLIENT_SECRET")
+            PORT_API_URL = "https://api.getport.io/v1"
+
+            entity = os.getenv('ENTITY')
+
+            def get_port_access_token():
+                credentials = {"clientId": PORT_CLIENT_ID, "clientSecret": PORT_CLIENT_SECRET}
+                response = requests.post(f"{PORT_API_URL}/auth/access_token", json=credentials)
+                return response.json()["accessToken"]
+
+            url = f"{PORT_API_URL}/blueprints/service/entities/{entity}"
+            access_token = get_port_access_token()
+
+            payload = {}
+            headers = {"authorization": f"Bearer {access_token}"}
+                      
+            response = requests.request("GET", url=url, headers=headers, data=payload)
+            entity = json.loads(response.text)
+            entity_data = entity["entity"]
+            scorecards = entity_data["scorecards"]
+            levels = {
+                "standards": scorecards["standards"]["level"],
+                "observability": scorecards["observability"]["level"],
+                "ownership": scorecards["ownership"]["level"],
+                "monorepo_structure": scorecards["monorepo_structure"]["level"],
+            }
+            if levels:
+                print(f"Scorecard levels are {levels}")
+                header = "| Category             | Level    |"
+                separator = "|----------------------|----------|"
+                rows = "\n".join([f"| {' '.join(key.title().split('_')):<20} | {value:<8} |" for key, value in levels.items()])
+                markdown_table = f"{header}\n{separator}\n{rows}"
+                with open(os.environ['GITHUB_OUTPUT'], 'a') as fh:
+                    delimiter = uuid.uuid1()
+                    print(f'markdown_table<<{delimiter}', file=fh)
+                    print(markdown_table, file=fh)
+                    print(delimiter, file=fh)
+            else:
+                print("Failed to pass in the scorecard mappings into the output-in-python step")
+            
+        - name: Find comment
+          uses: peter-evans/find-comment@v3
+          id: fc
+          with:
+            issue-number: ${{ github.event.pull_request.number }}
+            body-includes: ${{ matrix.identifier }}
+
+        - name: Create or update comment
+          uses: peter-evans/create-or-update-comment@v4
+          with:
+            comment-id: ${{ steps.fc.outputs.comment-id }}
+            issue-number: ${{ github.event.pull_request.number }}
+            body: |
+              **${{ matrix.identifier }}**
+
+              This PR makes changes to the ${{ matrix.identifier }} service. You can view this in Port [here](https://app.getport.io/serviceEntity?identifier=${{ matrix.identifier }}).
+              
+              [Service Scorecards](https://app.getport.io/serviceEntity?identifier=${{ matrix.identifier }}&activeTab=3)
+              ${{ steps.output-in-python.outputs.markdown_table }}
+
+            edit-mode: replace

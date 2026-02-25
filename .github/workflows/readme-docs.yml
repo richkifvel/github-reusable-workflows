@@ -1,0 +1,56 @@
+# ReadMe docs here: https://docs.readme.com/docs/rdme
+# The intention is to be able to publish docs mostly from the ReadMeGuides (formerly TechDocs) repo
+# However this can be used to publish bespoke API service documentation from every Repo!
+
+# Your docs will need to have the following header (markdown frontmatter)
+# ---
+# title: How to do something!
+# excerpt: How to do the thing this page tells you to do!
+# category: 62056dee230e07007218be06 # this needs to be retrieved from the ReadMe API (and the category must already be created)
+# slug: how-to-do-something
+# ---
+
+name: 🦉 Publish Docs to ReadMe.com
+
+# It is recommended to call this workflow on merge/push to default (main) branch
+on:
+  workflow_call:
+    inputs:
+      readme_docs_path:
+        required: true
+        description: "The path from the root of the repo to the directory containing docs to be published to ReadMe (each document)"
+        type: string
+      readme_docs_version:
+        required: false
+        description: "Documentation version for ReadMe versioning (defaults to 1.0)"
+        default: "1.0"
+        type: string
+      dry_run:
+        required: false
+        default: false
+        type: boolean
+        description: "Use to perform a dry run (fake uploading the docs) as opposed to anything mutative"
+    secrets:
+      README_API_KEY:
+        required: true
+        description: "API key provided from the FundApps ReadMe account"
+
+
+jobs:
+  rdme-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repo 📚
+        uses: actions/checkout@v3
+
+      - name: Publish (Dry Run) 👟
+        if: ${{ inputs.dry_run == true }}
+        uses: readmeio/rdme@v8
+        with:
+          rdme: docs ${{ inputs.readme_docs_path }} --dry-run --key=${{ secrets.README_API_KEY }} --version=${{ inputs.readme_docs_version }}
+
+      - name: Publish 🚀
+        if: ${{ inputs.dry_run == false }}
+        uses: readmeio/rdme@v8
+        with:
+          rdme: docs ${{ inputs.readme_docs_path }} --key=${{ secrets.README_API_KEY }} --version=${{ inputs.readme_docs_version }}

@@ -1,0 +1,31 @@
+Comment: CorporateActions
+StartAt: Partition and Aggregation
+TimeoutSeconds: 3600
+States:
+  Partition and Aggregation:
+    Type: Task
+    Resource: arn:aws:states:::lambda:invoke
+    OutputPath: $.Payload
+    Parameters:
+      Payload.$: $
+      FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:corporateactions-partition-and-aggregation:$LATEST
+    Retry:
+      - ErrorEquals:
+          - Lambda.ServiceException
+          - Lambda.AWSLambdaException
+          - Lambda.SdkClientException
+          - States.Timeout
+        IntervalSeconds: 2
+        MaxAttempts: 8
+        BackoffRate: 2
+        JitterStrategy: FULL
+    TimeoutSeconds: 900
+    Catch:
+      - ErrorEquals:
+          - States.ALL
+        Next: Fail
+    Next: Success
+  Success:
+    Type: Succeed
+  Fail:
+    Type: Fail

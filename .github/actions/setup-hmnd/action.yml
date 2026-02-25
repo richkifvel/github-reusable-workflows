@@ -1,0 +1,40 @@
+name: Setup hmnd CLI
+description: Installs the prerequisites for the hmnd CLI & assumes a the hammond oidc deploy role
+author: FundApps
+
+# After this has been used in a workflow, the `hmnd` CLI will be available for use.
+# The CLI will be configured to use the `hammond-oidc-deploy` role in the `eu-west-1` region.
+# The role session name will be set to the value of the `aws_role_session_name` input.
+# Usage:
+# - name: Setup hmnd CLI
+#   uses: fundapps/github-workflows/.github/actions/setup-hmnd@main
+#   with:
+#    aws_role_session_name: 'MySessionName'
+
+inputs:
+  aws_role_session_name:
+    description: A name that uniquely identifies a session for the assumed role
+    required: true
+  gemfury_ro_token:
+    description: The gemfury token for including the fundapps feed in pip. This must have access granted from github-management
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install UV
+      uses: astral-sh/setup-uv@v6
+
+    - name: Setup hmnd CLI
+      shell: bash
+      env:
+        UV_INDEX: https://${{ inputs.gemfury_ro_token }}@pypi.fury.io/fundapps  
+      run: uv tool install hmnd
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        aws-region: eu-west-1
+        # hammond prod account
+        role-to-assume: arn:aws:iam::105043308166:role/hammond-oidc-deploy
+        role-session-name: ${{ inputs.aws_role_session_name }}

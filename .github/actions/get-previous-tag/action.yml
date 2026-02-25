@@ -1,0 +1,41 @@
+name: Get Previous Tag
+description: Retrieves the previous tag for a service within a monorepo
+author: FundApps
+
+inputs:
+  service: 
+    description: The name of the service, this is the prefix of the tag, e.g. `rapptr-api`
+    required: true
+  fetch-depth:
+    description: The fetch depth used to get the previous tag
+    required: false
+    default: "0"
+
+outputs:
+  tag:
+    description: The previous tag for the service
+    value: ${{ steps.get-previous-tag.outputs.TAG }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Checkout master branch
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: ${{ inputs.fetch-depth }}
+        filter: "tree:0"
+        sparse-checkout: .
+        ref: master
+        fetch-tags: true
+        show-progress: false
+
+    - id: get-previous-tag
+      shell: /usr/bin/bash -e {0}
+      run: |
+        TAG=$(git tag --merged master --sort=-v:refname -l '${{ inputs.service }}-v*' | head -n 1)
+        if [ -z "$TAG" ]; then
+          echo "::warning::No previous tag found for service '${{ inputs.service }}'"
+        else
+          echo "Previous tag is $TAG"
+        fi
+        echo "TAG=$TAG" >> $GITHUB_OUTPUT

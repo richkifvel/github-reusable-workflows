@@ -1,0 +1,17 @@
+name: Test DX Release
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+jobs:
+  test-dx-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Test DX Release
+        uses:  fundapps/github-workflows/.github/actions/notify-dx@notify-dx-action
+        with:
+          SHA: ${{ github.sha }}
+          SERVICE: TestyMcTestface
+          API_TOKEN: ${{ secrets.DX_DATACLOUD_API_KEY }}
+          VERSION: 0.0.1

@@ -1,0 +1,28 @@
+name: Publish github-workflow documentation
+
+###
+# !!! This is NOT a reusable workflow !!!
+###
+# This workflow builds and publishes the Jurassic Park
+# docs for this repository
+###
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "mkdocs.yml"
+      - "backstage.yaml"
+      - ".github/workflows/self-docs.yml"
+      - ".github/workflows/docs.yml"
+
+jobs:
+  publish:
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/docs.yml
+    with:
+      ENTITY_NAME: github-workflows

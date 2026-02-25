@@ -1,0 +1,257 @@
+name: Create and Publish Hammond Artifact
+
+env:
+  AWS_REGION: eu-west-1
+
+on:
+  workflow_call:
+    inputs:
+      WORKING_DIR:
+        required: false
+        description: "The directory that contains your serverless.yml. Defaults to the repo root"
+        type: string
+      VERSION:
+        required: false
+        description: "Version of the artifact to create."
+        type: string
+      TAG:
+        required: false
+        description: "Tag name of the artifact to create."
+        type: string
+      DEFAULT_BRANCH:
+        required: false
+        description: "The default branch of the repo."
+        default: "master"
+        type: string
+      FILES_TO_INCLUDE:
+        required: false
+        description: "JSON array of the files to include in the artifact."
+        default: '["serverless.yml", "hammond-variables.yml", "package.json"]'
+        type: string
+      ARTIFACT_NAME:
+        default: artifact
+        required: false
+        description: "The name of the artifact"
+        type: string
+      APPLICATION:
+        required: false
+        description: "Specify an application name. Useful for monorepos where multiple applications come from 1 repo"
+        type: string
+      DOWNLOAD_ADDITIONAL_ARTIFACT:
+        required: false
+        default: false
+        description: "Download an existing artifact uploaded in a previous step. Mainly for lambda builds"
+        type: boolean
+      ADDITIONAL_ARTIFACT_NAME:
+        required: false
+        description: "The name of the artifact"
+        type: string
+        default: artifact
+      CREATE_PORT_RELEASE:
+        required: false
+        description: "Should we create a release entity in Port?"
+        type: boolean
+      IS_PRERELEASE:
+        required: false
+        default: false
+        description: "Will force the release to be marked as a prerelease. Otherwise any release created on the default branch will be marked as a full release."
+        type: boolean
+    secrets:
+      CROSS_REPO_TOKEN:
+        required: true
+      PORT_CLIENT_ID:
+        required: false
+      PORT_CLIENT_SECRET:
+        required: false
+jobs:
+  create-hammond-artifact:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.DOWNLOAD_ADDITIONAL_ARTIFACT }}
+        with:
+          name: ${{ inputs.ADDITIONAL_ARTIFACT_NAME }}
+          path: ${{ inputs.WORKING_DIR }}/additional_artifact/
+      - name: Update Serverless Variables File
+        run: yq -i e '.version = env(version)' "hammond-variables.yml"
+        working-directory: ${{ inputs.WORKING_DIR }}
+        env:
+          version: ${{ inputs.VERSION }}
+      - name: Create artifact
+        working-directory: ${{ inputs.WORKING_DIR }}
+        shell: python
+        run: |
+          import os
+          import json
+          json_array = '${{ inputs.FILES_TO_INCLUDE }}'
+          python_list = json.loads(json_array)
+          os.makedirs("artifact", exist_ok=True)
+          for filename in python_list:
+              os.rename(filename, os.path.join("artifact", filename))
+
+          if json.loads("${{ inputs.DOWNLOAD_ADDITIONAL_ARTIFACT }}"):
+            additional_artifact_dir = "additional_artifact"
+            additional_files = os.listdir(additional_artifact_dir)
+            print(additional_files)
+            for file in additional_files:
+                src = os.path.join(additional_artifact_dir, file)
+                dest = os.path.join("artifact", file)
+                os.rename(src, dest)
+            print(os.listdir("artifact"))
+
+      # The tmp- prefix is used to avoid zipping the artifact itself, in the case where there's a zip inside the artifact which has the same name as the parent
+      - name: Zip artifact
+        working-directory: ${{ inputs.WORKING_DIR }}
+        run: |
+          zip tmp-${{ inputs.ARTIFACT_NAME }}.zip artifact/* -r -j
+          mv tmp-${{ inputs.ARTIFACT_NAME }}.zip ${{ inputs.ARTIFACT_NAME }}.zip
+          
+      - name: Flags
+        run: |
+          if [[ "$REF" != "refs/heads/${{ inputs.DEFAULT_BRANCH }}" || ${{ inputs.IS_PRERELEASE }} == true ]];
+          then
+            echo "prerelease_flag=--prerelease" >> $GITHUB_ENV
+          else
+            echo "prerelease_flag=" >> $GITHUB_ENV
+          fi
+        env:
+          REF: ${{ github.ref }}
+
+      - name: Create Github Release
+        working-directory: ${{ inputs.WORKING_DIR }}
+        run: |        
+          gh release create ${{ inputs.TAG }} \
+            --target ${{ github.sha }} \
+            ${{ env.prerelease_flag }} \
+            --title "${{ inputs.APPLICATION }} v${{ inputs.VERSION }}" \
+            ./${{ inputs.ARTIFACT_NAME }}.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
+
+  create-port-release:
+    runs-on: ubuntu-latest
+    if: ${{ inputs.CREATE_PORT_RELEASE }}
+    needs:
+      - create-hammond-artifact
+    steps:
+      - name: Get Release Info
+        id: release-info
+        run: |
+          result_json=$(gh release -R ${{ github.repository }} view ${{ inputs.TAG }} --json isDraft,isPrerelease,name,createdAt,tagName,url)
+          echo "createdAt=$(echo $result_json | jq -r '.createdAt')" >> $GITHUB_ENV
+          echo "isDraft=$(echo $result_json | jq -r '.isDraft')" >> $GITHUB_ENV
+          echo "isPrerelease=$(echo $result_json | jq -r '.isPrerelease')" >> $GITHUB_ENV
+          echo "name=$(echo $result_json | jq -r '.name')" >> $GITHUB_ENV
+          echo "tagName=$(echo $result_json | jq -r '.tagName')" >> $GITHUB_ENV
+          echo "url=$(echo $result_json | jq -r '.url')" >> $GITHUB_ENV
+          echo "applicationLowercase=$(echo "${{ inputs.APPLICATION }}" | tr '[:upper:]' '[:lower:]')" >> $GITHUB_ENV
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Notify Port
+        uses: port-labs/port-github-action@v1
+        with:
+          clientId: ${{ secrets.PORT_CLIENT_ID }}
+          clientSecret: ${{ secrets.PORT_CLIENT_SECRET }}
+          operation: UPSERT
+          identifier: ${{ inputs.TAG }}
+          title: ${{ inputs.TAG }}
+          blueprint: release
+          properties: |
+            {
+              "tag_name": "${{ inputs.TAG }}",
+              "created_at": "${{ env.createdAt }}",
+              "isDraft": ${{ env.isDraft }},
+              "isPrerelease": ${{ env.isPrerelease }},
+              "name": "${{ env.name }}",
+              "url": "${{ env.url }}",
+              "hammond": true
+            }
+          relations: |
+            {
+              "service": "${{ env.applicationLowercase }}"
+            }
+
+  publish-to-s3:
+    strategy:
+      matrix:
+        include:
+          - stage: dev
+            account_id: 325722114539
+            bucket_name: hammond-primary-aware-tuna
+          - stage: prod
+            account_id: 105043308166
+            bucket_name: hammond-primary-casual-termite
+    runs-on: ubuntu-latest
+    needs:
+      - create-hammond-artifact
+    name: ${{ matrix.stage }} Upload Release Artifact to S3
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Dump GitHub context
+        env:
+          GITHUB_CONTEXT: ${{ toJson(github) }}
+        run: echo "$GITHUB_CONTEXT"
+      - name: Set Repo Var
+        run: |
+          echo repo=$(echo ${{ github.repository }} | sed -e "s#fundapps/##") >> $GITHUB_ENV
+      - name: Set Application Var
+        run: |
+          if [ ${{ inputs.APPLICATION }} == ""]; then
+            echo "No Application input provided, using repo name instead"
+            echo "application=${{ env.repo }}" >> $GITHUB_ENV
+          else
+            echo "Application input provided"
+            echo "application=${{ inputs.APPLICATION }}" >> $GITHUB_ENV
+          fi
+      - name: Is Prerelease?
+        run: |
+          if [[ "$REF" != "refs/heads/${{ inputs.DEFAULT_BRANCH }}" || ${{ inputs.IS_PRERELEASE }} == "true" ]]
+          then
+            echo prerelease=true >> $GITHUB_ENV
+          else
+            echo prerelease=false >> $GITHUB_ENV
+          fi
+        env:
+          REF: ${{ github.ref }}
+      - name: Get Release Info
+        run: |
+          Tags="{\"repository\": \"${{ env.repo }}\", \
+                 \"application\": \"${{ env.application }}\", \
+                 \"tag_name\": \"${{ inputs.TAG }}\", \
+                 \"commit\": \"${{ github.sha }}\", \
+                 \"is_prerelease\": \"${{ env.prerelease }}\", \
+                 \"branch_name\": \"${{ github.ref_name }}\"}"
+
+          tag_string=$(echo $Tags | jq -r tostring)
+
+          echo $tag_string
+
+          echo "TAGS=$tag_string" >> $GITHUB_ENV
+
+      - name: Download artifact
+        run: |
+          gh release download ${{ inputs.TAG }} --pattern ${{ inputs.ARTIFACT_NAME }}.zip
+          mv ${{ inputs.ARTIFACT_NAME }}.zip ${{ inputs.ARTIFACT_NAME }}-${{ inputs.TAG }}.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set IAM session name
+        id: set-iam-session-name
+        env:
+          WORKFLOW_NAME: ${{ github.workflow }}
+        run: echo "WORKFLOW_NAME=$(echo $WORKFLOW_NAME |  sed -E 's/[ &]/-/g')" >> $GITHUB_OUTPUT
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ matrix.ACCOUNT_ID }}:role/hammond-s3-upload
+          role-session-name: ${{ env.repo }}@${{ steps.set-iam-session-name.outputs.WORKFLOW_NAME }}
+
+      - name: Upload to S3
+        run: |
+          aws s3 cp ${{ inputs.ARTIFACT_NAME }}-${{ inputs.TAG }}.zip s3://${{ matrix.BUCKET_NAME }}/${{ env.application }}/artifact-${{ inputs.TAG }}.zip --metadata '${{ env.TAGS }}'
+          aws s3api put-object-tagging --bucket ${{ matrix.BUCKET_NAME }} --key ${{ env.application }}/artifact-${{ inputs.TAG }}.zip --tagging '{"TagSet":[{"Key": "last_successful_deploy_stage", "Value": "none"}]}'

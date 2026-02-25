@@ -1,0 +1,18 @@
+site_name: Github Workflows
+site_description: Reusable github workflows
+repo_url: https://github.com/fundapps/github-workflows
+edit_uri: edit/main/docs
+
+nav:
+  - Overview: index.md
+  - Workflows:
+    - Docker: workflows/docker.md
+    - "Docs (Jurassic Park)": workflows/docs.md
+    - "ReadMe Integration": workflows/readme-workflows.md
+    - "Github Action Monitor": workflows/github-action-monitor.md
+  - Actions:
+    - "Get Rapptr version": actions/get-rapptr-version.md
+    - "Setup hmnd CLI": actions/setup-hmnd.md
+
+plugins:
+  - techdocs-core

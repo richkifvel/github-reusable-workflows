@@ -1,0 +1,90 @@
+name: Publish Lambda Layer
+
+on:
+  workflow_call:
+    inputs:
+      LAYER_NAME:
+        required: true
+        type: string
+      LAYER_DESCRIPTION:
+        required: true
+        type: string
+      DATA_TO_ZIP:
+        required: true
+        type: string
+      COMPATIBLE_RUNTIMES:
+        required: false
+        description: "string list of compatible runtimes"
+        default: "nodejs16.x nodejs14.x nodejs12.x python3.9 python3.8 python3.7 python3.6 go1.x dotnet6 dotnetcore3.1"
+        type: string
+      COMPATIBLE_ARCHITECTURES:
+        required: false
+        description: string list of compatible architectures
+        default: "arm64 x86_64"
+        type: string
+
+jobs:
+  main:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    strategy:
+      matrix:
+        region: ["eu-west-1","eu-central-1"]
+      fail-fast: false
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Set IAM session name
+        id: set-iam-session-name
+        env:
+          WORKFLOW_NAME: ${{ github.workflow }}
+        run: echo "::set-output name=WORKFLOW_NAME::$(echo $WORKFLOW_NAME | sed 's/ /-/g')"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v1.7.0
+        with:
+          aws-region: ${{ matrix.region }}
+          role-to-assume: arn:aws:iam::602308976211:role/lambda-layer-push
+          role-session-name: ${{ github.event.repository.name }}@${{ steps.set-iam-session-name.outputs.WORKFLOW_NAME }}
+          role-duration-seconds: 3600
+
+      - name: Create lambda layer zip
+        run: zip layer.zip ${{ inputs.DATA_TO_ZIP }}
+
+      - name: Get Organization ID
+        run: |
+          echo organization_id=$(aws organizations describe-organization --query Organization.Id --output text)  >> $GITHUB_ENV
+      - name: Push Lambda Layer
+        run: |
+          layer=$(aws lambda publish-layer-version \
+            --layer-name ${{ inputs.LAYER_NAME }} \
+            --description "${{ inputs.LAYER_DESCRIPTION }}" \
+            --zip-file fileb://layer.zip \
+            --compatible-runtimes ${{ inputs.COMPATIBLE_RUNTIMES }} \
+            --compatible-architectures ${{ inputs.COMPATIBLE_ARCHITECTURES }} \
+            --output json)
+
+          Version=$(echo $layer | jq .Version)
+          LayerVersionArn=$(echo $layer | jq .LayerVersionArn)
+
+          echo "Version=$Version" >> $GITHUB_ENV
+          echo "LayerVersionArn=$LayerVersionArn" >> $GITHUB_ENV
+
+      - name: Set organization permissions
+        run: |
+          aws lambda add-layer-version-permission \
+            --layer-name ${{ inputs.LAYER_NAME }} \
+            --statement-id fundapps-org \
+            --version-number "${{ env.Version }}" \
+            --principal '*' \
+            --action lambda:GetLayerVersion \
+            --organization-id ${{ env.organization_id }}
+
+      - name: Create S3 version file
+        if: matrix.region == 'eu-west-1'
+        run: |
+          echo -n ${{ env.LayerVersionArn }} > version.txt
+          aws s3 cp version.txt s3://fundapps-cicd-versions/${{ inputs.LAYER_NAME }}/version.txt

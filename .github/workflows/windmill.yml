@@ -1,0 +1,120 @@
+name: Deploy to Windmill
+
+on:
+  workflow_call:
+
+env:
+  WMILL_DEV_URL: https://windmill-development.fundapps.co
+  WMILL_DEV_WORKSPACE: fundapps-development
+  WMILL_DEV_ACCOUNT_ID: "545876728685"
+  WMILL_PROD_URL: https://windmill.fundapps.co
+  WMILL_PROD_WORKSPACE: fundapps
+  WMILL_PROD_ACCOUNT_ID: "360390824681"
+
+jobs:
+  check_changes:
+    runs-on: ubuntu-latest
+    outputs:
+      windmill_changed: ${{ steps.windmill-changed.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 
+      - uses: marceloprado/has-changed-path@v1
+        name: Windmill Changes
+        id: windmill-changed
+        with:
+          paths: windmill
+
+  deploy:
+    needs: check_changes
+    if: needs.check_changes.outputs.windmill_changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    defaults:
+      run:
+        working-directory: windmill
+    
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check for wmill.yaml
+        run: |
+          if cat wmill.yaml | yq -e '.includes[] | select(. == "!f/**")'; then
+           echo "wmill.yaml exists. Continuing."
+          else
+            echo "wmill.yaml does not exist. Failing in order to not delete all of the deployed Windmill Resources."
+            exit 1
+          fi
+
+      - name: Check for folder.meta.yaml
+        run: |
+          for folder in f/*/; do
+          file_to_check="$folder/folder.meta.yaml"
+          
+          if [ -e "$file_to_check" ]; then
+              echo "File $file_to_check exists in $folder"
+          else
+              echo "File $file_to_check does not exist in $folder"
+              exit 1
+          fi
+          done
+      
+      - name: Prod or Dev?
+        run: |
+          DEFAULT_BRANCH=${{ github.event.repository.default_branch }}
+          BRANCH_NAME=${{ github.ref_name }}
+
+          echo "DEFAULT BRANCH is $DEFAULT_BRANCH"
+          echo "This run was triggered by ${{ github.ref_name }}"
+
+          if [ "$BRANCH_NAME" != "main" ] && [ "$BRANCH_NAME" != "master" ]; then
+            echo "This branch is $BRANCH_NAME, which is neither main nor master."
+            echo "This is a development deploy"
+            echo "WMILL_URL=${{ env.WMILL_DEV_URL}}" >> $GITHUB_ENV
+            echo "WMILL_WORKSPACE=${{ env.WMILL_DEV_WORKSPACE}}" >> $GITHUB_ENV
+            echo "WMILL_ACCOUNT_ID=${{ env.WMILL_DEV_ACCOUNT_ID}}" >> $GITHUB_ENV
+          fi
+
+          if [[ "$BRANCH_NAME" == "main" || "$BRANCH_NAME" == "master" && "$BRANCH_NAME" == "$DEFAULT_BRANCH" ]]; then
+            echo "Branch name is main/master, and it matches the default branch."
+            echo "This is a production deploy"
+            echo "WMILL_URL=${{ env.WMILL_PROD_URL}}" >> $GITHUB_ENV
+            echo "WMILL_WORKSPACE=${{ env.WMILL_PROD_WORKSPACE}}" >> $GITHUB_ENV
+            echo "WMILL_ACCOUNT_ID=${{ env.WMILL_PROD_ACCOUNT_ID}}" >> $GITHUB_ENV
+          fi
+
+      - name: Is the default branch protected?
+        if: ${{ env.WMILL_URL == env.WMILL_PROD_URL }}
+        run: |
+          REVIEW_COUNT=$(gh api /repos/fundapps/${{ github.event.repository.name }}/branches/${{ github.event.repository.default_branch }}/protection/required_pull_request_reviews | jq .required_approving_review_count)
+          if [ "$REVIEW_COUNT" -ge 1 ]; then
+            echo "${{ github.event.repository.default_branch }} requires approval, so I am assuming that it has been approved"
+          else
+            echo "This is a production deploy from a branch without branch protection. That is not allowed."
+            exit 1
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: eu-west-1
+          role-to-assume: arn:aws:iam::${{ env.WMILL_ACCOUNT_ID }}:role/windmill-github-actions-deployer
+          role-session-name: ${{ github.event.repository.name }}@github_actions
+
+      - name: Get API Key
+        run: |
+          TOKEN=$(aws ssm get-parameter --name "/deploy_api_key" --query Parameter.Value --with-decryption --output text)
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> $GITHUB_ENV
+
+      - name: Install & Setup wmill CLI
+        run: |
+          npm install -g windmill-cli
+          wmill workspace add __automation ${{ env.WMILL_WORKSPACE }} ${{ env.WMILL_URL }} --token "${{ env.token }}"
+      - name: Push
+        run: wmill sync push --yes --skip-variables --skip-secrets --skip-resources --message "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

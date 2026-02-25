@@ -1,0 +1,277 @@
+﻿Comment: Adapptr
+StartAt: Reading
+TimeoutSeconds: 10800
+States:
+  Reading:
+    Type: Task
+    Resource: arn:aws:states:::lambda:invoke
+    Parameters:
+      FunctionName:
+        Fn::GetAtt: [reading, Arn]
+      Payload.$: "$"
+    Retry:
+      - ErrorEquals:
+          - Lambda.ServiceException
+          - Lambda.AWSLambdaException
+          - Lambda.SdkClientException
+        IntervalSeconds: 2
+        MaxAttempts: 6
+        BackoffRate: 2
+    Catch:
+      - ErrorEquals:
+          - States.ALL
+        ResultPath: $.Error
+        Next: Update task with failure
+    Next: Has reading errors?
+    ResultPath: $.Output
+    ResultSelector:
+      PositionsFileName.$: $.Payload.PositionsFileName
+      TrackersFileName.$: $.Payload.TrackersFileName
+      StatusReportFileName.$: $.Payload.StatusReportFileName
+      TaskStatus.$: $.Payload.TaskStatus
+      NeedsExtraction.$: $.Payload.NeedsExtraction
+  Has reading errors?:
+    Type: Choice
+    Choices:
+      - Variable: $.Output.TaskStatus
+        NumericEquals: 500
+        Next: Update task with failure and file
+    Default: Prepare for extraction
+  Update task with failure and file:
+    Type: Task
+    Resource: arn:aws:states:::dynamodb:updateItem
+    ResultPath: null
+    Parameters:
+      TableName: adapptr-task-state-db
+      Key:
+        task-id:
+          S.$: $.TaskId
+      UpdateExpression: 'SET #task_status = :statusRef, StatusReportFileName = :fileNameRef'
+      ExpressionAttributeValues:
+        ':statusRef':
+          'N': '500'
+        ':fileNameRef':
+          S.$: $.Output.StatusReportFileName
+      ExpressionAttributeNames:
+        '#task_status': Status
+    Next: Emit Failed Event With Errors
+  Prepare for extraction:
+    Type: Pass
+    Next: Needs extraction?
+    Parameters:
+      TaskId.$: $.TaskId
+      TaskType.$: $.TaskType
+      SnapshotDate.$: $.SnapshotDate
+      TrackersFileName.$: $.Output.TrackersFileName
+      PositionsFileName.$: $.Output.PositionsFileName
+      ClientSpecifications.$: $.ClientSpecifications
+      IdentifierOptions.$: $.IdentifierOptions
+      ExtractionArtifacts: null
+      NeedsExtraction.$: $.Output.NeedsExtraction
+  Needs extraction?:
+    Type: Choice
+    Choices:
+      - Or:
+          - Variable: $.TaskType
+            NumericEquals: 2
+          - Variable: $.NeedsExtraction
+            BooleanEquals: false
+        Next: Enrichment
+    Default: Extraction
+  Extraction:
+    Type: Task
+    Resource: arn:aws:states:::states:startExecution.sync:2
+    Parameters:
+      StateMachineArn: arn:aws:states:${aws:region}:${aws:accountId}:stateMachine:AdapptrExtractionAsync
+      Input:
+        TaskId.$: $.TaskId
+        TrackersFileName.$: $.TrackersFileName
+        Services.$: $.ClientSpecifications.Services
+        ExtractionArtifacts.$: $.ExtractionArtifacts
+        DataProvider.$: $.IdentifierOptions.DataProvider
+        PositionFileName.$: $.PositionsFileName
+        SecondaryIdentifier.$: $.IdentifierOptions.SecondaryIdentifierType
+    Catch:
+      - ErrorEquals:
+          - States.ALL
+        ResultPath: $.Error
+        Next: Update task with failure
+    Retry:
+      - ErrorEquals:
+          - States.Timeout
+          - States.TaskFailed
+        IntervalSeconds: 3
+        MaxAttempts: 2
+        BackoffRate: 1
+    Next: Update tracker file name
+    ResultPath: $.Output
+    ResultSelector:
+      TrackersFileName.$: $.Output.TrackersFileName
+      UnfetchedTrackers.$: $.Output.UnfetchedTrackers
+      ExtractionArtifacts.$: $.Output.ExtractionArtifacts
+  Update tracker file name:
+    Type: Pass
+    Next: Has missing identifiers?
+    Parameters:
+      TaskId.$: $.TaskId
+      TaskType.$: $.TaskType
+      SnapshotDate.$: $.SnapshotDate
+      TrackersFileName.$: $.Output.TrackersFileName
+      UnfetchedTrackers.$: $.Output.UnfetchedTrackers
+      ExtractionArtifacts.$: $.Output.ExtractionArtifacts
+      PositionsFileName.$: $.PositionsFileName
+      ClientSpecifications.$: $.ClientSpecifications
+      IdentifierOptions.$: $.IdentifierOptions
+  Has missing identifiers?:
+    Type: Choice
+    Choices:
+      - Variable: $.UnfetchedTrackers
+        NumericGreaterThan: 0
+        Next: Extraction
+    Default: Enrichment
+  Enrichment:
+    Type: Task
+    Resource: arn:aws:states:::lambda:invoke
+    Parameters:
+      FunctionName:
+        Fn::GetAtt: [enrichment, Arn]
+      Payload:
+        TaskId.$: $.TaskId
+        TaskType.$: $.TaskType
+        DataProvider.$: $.IdentifierOptions.DataProvider
+        Services.$: $.ClientSpecifications.Services
+        ExcludeErroredAssets.$: $.ClientSpecifications.ExcludeErroredAssets
+        CopyDownParentInstrumentData.$: $.ClientSpecifications.CopyDownParentInstrumentData
+        PositionsFileName.$: $.PositionsFileName
+        TrackersFileName.$: $.TrackersFileName
+        ExtractionArtifacts.$: $.ExtractionArtifacts
+        SnapshotDate.$: $.SnapshotDate
+    Retry:
+      - ErrorEquals:
+          - Lambda.ServiceException
+          - Lambda.AWSLambdaException
+          - Lambda.SdkClientException
+        IntervalSeconds: 2
+        MaxAttempts: 6
+        BackoffRate: 2
+    Catch:
+      - ErrorEquals:
+          - States.ALL
+        ResultPath: $.Error
+        Next: Update task with failure
+    Next: Has enrichment errors?
+    ResultPath: $.Output
+    ResultSelector:
+      XMLFileName.$: $.Payload.XMLFileName
+      TaskStatus.$: $.Payload.TaskStatus
+      StatusReportFileName.$: $.Payload.StatusReportFileName
+  Has enrichment errors?:
+    Type: Choice
+    Choices:
+      - Variable: $.Output.TaskStatus
+        NumericEquals: 500
+        Next: Update task with failure and file
+    Default: Transmit
+  Transmit:
+    Type: Task
+    Resource: arn:aws:states:::lambda:invoke
+    Parameters:
+      FunctionName:
+        Fn::GetAtt: [transmit, Arn]
+      Payload:
+        TaskId.$: $.TaskId
+        XMLFileName.$: $.Output.XMLFileName
+    Retry:
+      - ErrorEquals:
+          - Lambda.ServiceException
+          - Lambda.AWSLambdaException
+          - Lambda.SdkClientException
+        IntervalSeconds: 2
+        MaxAttempts: 6
+        BackoffRate: 2
+    Catch:
+      - ErrorEquals:
+          - States.ALL
+        ResultPath: $.Error
+        Next: Update task with failure
+    Next: Has transmit errors?
+    ResultSelector:
+      RapptrCheckStatusUrl.$: $.Payload.RapptrCheckStatusUrl
+      TaskStatus.$: $.Payload.TaskStatus
+      StatusReportFileName.$: $.Payload.StatusReportFileName
+    ResultPath: $.Output
+  Has transmit errors?:
+    Type: Choice
+    Choices:
+      - Variable: $.Output.TaskStatus
+        NumericEquals: 500
+        Next: Update task with failure and file
+    Default: Emit Success Event
+  Emit Success Event:
+    Type: Pass
+    Next: Send Event
+    ResultPath: $.Detail
+    Parameters:
+      TaskId.$: $.TaskId
+      TaskStatus.$: $.Output.TaskStatus
+      SnapshotDate.$: $.SnapshotDate
+      StatusReportFileName.$: $.Output.StatusReportFileName
+  Emit Failed Event:
+    Type: Pass
+    Next: Send Fail Event
+    ResultPath: $.Detail
+    Parameters:
+      TaskId.$: $.TaskId
+      TaskStatus: 500
+      SnapshotDate.$: $.SnapshotDate
+      StatusReportFileName: null
+  Emit Failed Event With Errors:
+    Type: Pass
+    Next: Send Event
+    ResultPath: $.Detail
+    Parameters:
+      TaskId.$: $.TaskId
+      TaskStatus: 500
+      SnapshotDate.$: $.SnapshotDate
+      StatusReportFileName.$: $.Output.StatusReportFileName
+  Send Event:
+    Type: Task
+    Resource: 'arn:aws:states:::events:putEvents'
+    Parameters:
+      Entries:
+        - Detail.$ : $.Detail
+          DetailType: ${self:custom.events.adapptrCompleted}
+          EventBusName: adapptr
+          Source: fundapps.adapptr
+    Next: Pass
+  Send Fail Event:
+    Type: Task
+    Resource: 'arn:aws:states:::events:putEvents'
+    Parameters:
+      Entries:
+        - Detail.$ : $.Detail
+          DetailType: ${self:custom.events.adapptrCompleted}
+          EventBusName: adapptr
+          Source: fundapps.adapptr
+    Next: Fail
+  Fail:
+    Type: Fail
+  Pass:
+    Type: Pass
+    End: true
+  Update task with failure:
+    Type: Task
+    Resource: arn:aws:states:::dynamodb:updateItem
+    ResultPath: null
+    Parameters:
+      TableName: adapptr-task-state-db
+      Key:
+        task-id:
+          S.$: $.TaskId
+      UpdateExpression: 'SET #task_status = :statusRef'
+      ExpressionAttributeValues:
+        ':statusRef':
+          'N': '500'
+      ExpressionAttributeNames:
+        '#task_status': Status
+    Next: Emit Failed Event

@@ -1,0 +1,22 @@
+name: "Test get-rapptr-version script"
+
+on:
+  push:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v2
+      - name: Set up Python
+        uses: actions/setup-python@v2
+        with:
+          python-version: '3.12'
+      - name: Install python dependencies
+        run: |
+          cd get_rapptr_version
+          pip install -r requirements.txt
+      - name: Test get_rapptr_version python script
+        run: |
+          python -m unittest discover -v -s ./get_rapptr_version -p '*_test.py'

@@ -1,0 +1,22 @@
+name: Check if Port bot opens a PR
+on:
+    pull_request:
+
+jobs:
+    check-port-open-pr:
+        runs-on: ubuntu-latest
+        steps:
+        - name: Check if Port bot opens a PR
+          env:
+            GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          run: |
+            author="${{ github.event.pull_request.user.login }}"
+            port_bot="getport-io[bot]"
+
+            if [ "$author" = "$port_bot" ]; then
+                echo "Closing PR because it's from $port_bot and this is not allowed."
+                gh pr close ${{ github.event.pull_request.number }} --repo ${{ github.repository }}
+            else
+                echo "Please ignore, this PR has not been opened from Port - this action is a security mitigation."
+            fi
+

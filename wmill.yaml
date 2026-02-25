@@ -1,0 +1,2 @@
+includes: ["f/${{ github.event.repository.name }}/**"]
+excludes: ["f/**"]

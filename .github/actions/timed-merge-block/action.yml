@@ -1,0 +1,230 @@
+name: 'Timed Merge Block'
+description: 'Block PR merges during specified time windows'
+inputs:
+  allowed_merge_windows:
+    description: 'Comma-separated list of allowed merge windows (e.g., "Mon-Fri 09:00-17:00, Sat 10:00-14:00"). Cannot be used with blocked_merge_windows.'
+    required: false
+    default: ''
+  blocked_merge_windows:
+    description: 'Comma-separated list of blocked merge windows (e.g., "Mon-Fri 17:00-09:00, Sat-Sun 00:00-23:59"). Cannot be used with allowed_merge_windows.'
+    required: false
+    default: ''
+  timezone:
+    description: 'Timezone to use for time calculations (e.g., "UTC", "America/New_York", "Europe/London")'
+    required: false
+    default: 'UTC'
+outputs:
+  merge_allowed:
+    description: 'Whether the PR can be merged (true/false)'
+    value: ${{ steps.check.outputs.merge_allowed }}
+  current_time:
+    description: 'Current time in the specified timezone'
+    value: ${{ steps.check.outputs.current_time }}
+runs:
+  using: 'composite'
+  steps:
+    - name: Check Merge Window
+      id: check
+      shell: bash
+      run: |
+        python3 << 'EOF'
+        import os
+        import sys
+        import datetime
+        from typing import List, Tuple, Optional
+        
+        def parse_time_range(time_range: str) -> Tuple[datetime.time, datetime.time]:
+            """Parse a time range string like '09:00-17:00' into start and end times."""
+            try:
+                start_str, end_str = time_range.split('-')
+                start_time = datetime.time.fromisoformat(start_str.strip())
+                end_time = datetime.time.fromisoformat(end_str.strip())
+                return start_time, end_time
+            except ValueError:
+                raise ValueError(f"Invalid time range format: {time_range}. Expected format: 'HH:MM-HH:MM'")
+        
+        def parse_day_range(day_range: str) -> Tuple[int, int]:
+            """Parse a day range string like 'Mon-Fri' into weekday numbers (0=Monday, 6=Sunday)."""
+            day_map = {
+                'mon': 0, 'monday': 0,
+                'tue': 1, 'tuesday': 1, 
+                'wed': 2, 'wednesday': 2,
+                'thu': 3, 'thursday': 3,
+                'fri': 4, 'friday': 4,
+                'sat': 5, 'saturday': 5,
+                'sun': 6, 'sunday': 6
+            }
+            
+            if '-' in day_range:
+                start_day, end_day = day_range.lower().split('-')
+                start_num = day_map.get(start_day.strip())
+                end_num = day_map.get(end_day.strip())
+                if start_num is None or end_num is None:
+                    raise ValueError(f"Invalid day range: {day_range}")
+                return start_num, end_num
+            else:
+                day_num = day_map.get(day_range.lower().strip())
+                if day_num is None:
+                    raise ValueError(f"Invalid day: {day_range}")
+                return day_num, day_num
+        
+        def is_time_in_range(current_time: datetime.time, start_time: datetime.time, end_time: datetime.time) -> bool:
+            """Check if current time is within the given range, handling overnight ranges."""
+            if start_time <= end_time:
+                # Same day range
+                return start_time <= current_time <= end_time
+            else:
+                # Overnight range (e.g., 22:00-06:00)
+                return current_time >= start_time or current_time <= end_time
+        
+        def is_day_in_range(current_day: int, start_day: int, end_day: int) -> bool:
+            """Check if current weekday is within the given range."""
+            if start_day <= end_day:
+                return start_day <= current_day <= end_day
+            else:
+                # Week wrap-around (e.g., Fri-Mon)
+                return current_day >= start_day or current_day <= end_day
+        
+        def parse_window(window: str) -> dict:
+            """Parse a window string like 'Mon-Fri 09:00-17:00' or just '09:00-17:00'."""
+            parts = window.strip().split()
+            
+            if len(parts) == 1:
+                # Only time range provided
+                time_range = parts[0]
+                day_range = None
+            elif len(parts) == 2:
+                # Day range and time range
+                day_range = parts[0]
+                time_range = parts[1]
+            else:
+                raise ValueError(f"Invalid window format: {window}. Expected 'Day-Day HH:MM-HH:MM' or 'HH:MM-HH:MM'")
+            
+            start_time, end_time = parse_time_range(time_range)
+            
+            if day_range:
+                start_day, end_day = parse_day_range(day_range)
+                return {
+                    'start_time': start_time,
+                    'end_time': end_time,
+                    'start_day': start_day,
+                    'end_day': end_day
+                }
+            else:
+                return {
+                    'start_time': start_time,
+                    'end_time': end_time,
+                    'start_day': None,
+                    'end_day': None
+                }
+        
+        def is_in_window(current_dt: datetime.datetime, window: dict) -> bool:
+            """Check if current datetime is within the specified window."""
+            current_time = current_dt.time()
+            current_day = current_dt.weekday()
+            
+            # Check time range
+            time_match = is_time_in_range(current_time, window['start_time'], window['end_time'])
+            
+            # Check day range if specified
+            if window['start_day'] is not None and window['end_day'] is not None:
+                day_match = is_day_in_range(current_day, window['start_day'], window['end_day'])
+                return time_match and day_match
+            else:
+                return time_match
+        
+        def main():
+            # Get inputs from environment variables
+            allowed_windows_str = '${{ inputs.allowed_merge_windows }}'.strip()
+            blocked_windows_str = '${{ inputs.blocked_merge_windows }}'.strip()
+            timezone_str = '${{ inputs.timezone }}'.strip() or 'UTC'
+            
+            # Validate inputs
+            if allowed_windows_str and blocked_windows_str:
+                print("ERROR: Cannot specify both allowed_merge_windows and blocked_merge_windows")
+                sys.exit(1)
+            
+            if not allowed_windows_str and not blocked_windows_str:
+                print("ERROR: Must specify either allowed_merge_windows or blocked_merge_windows")
+                sys.exit(1)
+            
+            # Get current time in specified timezone
+            try:
+                import zoneinfo
+                tz = zoneinfo.ZoneInfo(timezone_str)
+            except:
+                try:
+                    import pytz
+                    tz = pytz.timezone(timezone_str)
+                except:
+                    print(f"ERROR: Unable to parse timezone: {timezone_str}")
+                    sys.exit(1)
+            
+            current_dt = datetime.datetime.now(tz)
+            current_time_str = current_dt.strftime('%Y-%m-%d %H:%M:%S %Z')
+            print(f"Current time: {current_time_str}")
+            
+            # Set output for current time
+            with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+                f.write(f"current_time={current_time_str}\n")
+            
+            try:
+                if allowed_windows_str:
+                    # Parse allowed windows
+                    windows = [w.strip() for w in allowed_windows_str.split(',') if w.strip()]
+                    print(f"Allowed merge windows: {windows}")
+                    
+                    # Check if current time is in any allowed window
+                    in_allowed_window = False
+                    for window_str in windows:
+                        window = parse_window(window_str)
+                        if is_in_window(current_dt, window):
+                            in_allowed_window = True
+                            print(f"✅ Current time is within allowed window: {window_str}")
+                            break
+                    
+                    if in_allowed_window:
+                        print("✅ PR can be merged - within allowed time window")
+                        with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+                            f.write("merge_allowed=true\n")
+                        sys.exit(0)
+                    else:
+                        print("❌ PR cannot be merged - outside allowed time windows")
+                        with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+                            f.write("merge_allowed=false\n")
+                        sys.exit(1)
+                
+                elif blocked_windows_str:
+                    # Parse blocked windows
+                    windows = [w.strip() for w in blocked_windows_str.split(',') if w.strip()]
+                    print(f"Blocked merge windows: {windows}")
+                    
+                    # Check if current time is in any blocked window
+                    in_blocked_window = False
+                    for window_str in windows:
+                        window = parse_window(window_str)
+                        if is_in_window(current_dt, window):
+                            in_blocked_window = True
+                            print(f"❌ Current time is within blocked window: {window_str}")
+                            break
+                    
+                    if in_blocked_window:
+                        print("❌ PR cannot be merged - within blocked time window")
+                        with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+                            f.write("merge_allowed=false\n")
+                        sys.exit(1)
+                    else:
+                        print("✅ PR can be merged - outside blocked time windows")
+                        with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+                            f.write("merge_allowed=true\n")
+                        sys.exit(0)
+            
+            except Exception as e:
+                print(f"ERROR: {str(e)}")
+                with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+                    f.write("merge_allowed=false\n")
+                sys.exit(1)
+        
+        if __name__ == "__main__":
+            main()
+        EOF

@@ -1,0 +1,37 @@
+name: 'Create or Update Comment'
+description: 'Create or update a comment on a PR'
+author: FundApps
+
+inputs:
+  find:
+    description: 'A string to search for in the PR comments'
+    required: true
+  issue-number:
+    description: 'The number of the issue or pull request'
+    required: true
+  body:
+    description: 'Comment text'
+    required: true
+  comment-author:
+    description: 'The author of the comment'
+    required: false
+    default: 'github-actions[bot]'
+
+runs:
+  using: composite
+  steps:
+    - name: Find Comment
+      id: find-comment
+      uses: peter-evans/find-comment@d5fe37641ad8451bdd80312415672ba26c86575e
+      with:
+        issue-number: ${{ inputs.issue-number }}
+        comment-author: ${{ inputs.comment-author }}
+        body-includes: ${{ inputs.find }}
+
+    - name: Create or Update Comment
+      uses: peter-evans/create-or-update-comment@71345be0265236311c031f5c7866368bd1eff043
+      with:
+        comment-id: ${{ steps.find-comment.outputs.comment-id }}
+        issue-number: ${{ inputs.issue-number }}
+        body: ${{ inputs.body }}
+        edit-mode: replace

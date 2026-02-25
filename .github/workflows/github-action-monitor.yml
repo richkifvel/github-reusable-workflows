@@ -1,0 +1,106 @@
+# Used for sending pipeline failures to slack in the event of an error on release or on key action failure.
+# See Jurassic Park / docs folder for more information.
+
+# USAGE
+#
+# alert-slack-on-failure:
+#   name: Alert Slack On Failure (release only)
+#   if: failure()
+#   uses: fundapps/github-workflows/.github/workflows/github-action-monitor.yml@latest
+#   with:
+#     APPLICATION_NAME: 'RoomInAName'
+#     APPLICATION_VERSION: 'V1.0.15'
+#     SLACK_CHANNEL: 'dev-support'
+#     TEAM_TO_TAG: 'S05HH51M1C5'
+#   secrets: inherit # You can use this instead of declaring the GITHUB_TOKEN twice 
+#
+
+name: Github Pipeline Monitor
+
+on:
+  workflow_call:
+    inputs:
+      APPLICATION_NAME:
+        required: true
+        description: "The name of the service being deployed (or the Repo)"
+        type: string
+      APPLICATION_VERSION:
+        required: true
+        description: "The version number of the service being deployed"
+        type: string
+      SLACK_CHANNEL:
+        default: dev-support
+        required: false # but recommended
+        description: "The slack channel the monitor goes to. Must be without a prepended hashtag in the case sensitive format 'dev-support'. Must have an associated webhook in the application. Defaults to #dev-support."
+        type: string
+      TEAM_TO_TAG:
+        required: true # but recommended
+        description: "The team to tag in the monitor. Must be in the format 'S05HH51M1C5'. Use S05HH51M1C5 if unsure"
+        type: string
+      CUSTOM_MESSAGE:
+        default: ''
+        required: false
+        description: "A custom message that gets appended to the monitor text"
+        type: string
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps: 
+      - name: Set Slack Variables
+        id: set_slack_channel
+        env:
+          SLACK_CHANNEL: ${{ inputs.SLACK_CHANNEL }}
+          APPLICATION_NAME: ${{ inputs.APPLICATION_NAME }}
+          APPLICATION_VERSION: ${{ inputs.APPLICATION_VERSION }}
+          CUSTOM_MESSAGE: ${{ inputs.CUSTOM_MESSAGE }}
+          TEAM_TO_TAG: ${{ inputs.TEAM_TO_TAG }}
+        run: |
+          SLACK_WEBHOOK="undefined"
+
+          case ${SLACK_CHANNEL} in
+            dev-support)
+              SLACK_WEBHOOK='${{ secrets.SLACK_WEBHOOK_DEV_SUPPORT }}'
+              ;;
+
+            dev-deploys)
+              SLACK_WEBHOOK='${{ secrets.SLACK_WEBHOOK_DEV_DEPLOYS }}'
+              ;;
+
+            dev-monitoring)
+              SLACK_WEBHOOK='${{ secrets.SLACK_WEBHOOK_DEV_MONITORING }}'
+              ;;
+
+            g-frontend)
+              SLACK_WEBHOOK='${{ secrets.SLACK_WEBHOOK_G_FRONTEND }}'
+              ;;
+
+            *)
+              echo -n "Slack Channel Not Supported!!! Please add a webhook in the Github Pipeline Monitor action after generating the webhook in the 'Github Deploy Failures' Slack App"
+              exit 1
+              ;;
+          esac
+
+          echo "setting slack channel to ${SLACK_CHANNEL} channel using webhook ${SLACK_WEBHOOK}"
+          echo "::set-output name=SLACK_WEBHOOK::${SLACK_WEBHOOK}"
+          echo "::set-output name=SLACK_CHANNEL::${SLACK_CHANNEL}"
+
+          SLACK_TITLE="Deploy Pipeline failure for ${APPLICATION_NAME}"
+          SLACK_MESSAGE="⚠ <!subteam^${TEAM_TO_TAG}> Release action has failed for ${APPLICATION_NAME} and ${APPLICATION_VERSION} ⚠ || Please follow up with those responsible for the merge and investigate as required. ${CUSTOM_MESSAGE}"
+          echo "::set-output name=SLACK_MESSAGE::${SLACK_MESSAGE}"
+          echo "::set-output name=SLACK_TITLE::${SLACK_TITLE}"
+         
+
+      - name: Send Monitor Notification
+        uses: rtCamp/action-slack-notify@v2
+        env:
+          SLACK_CHANNEL: ${{ steps.set_slack_channel.outputs.SLACK_CHANNEL }}
+          SLACK_COLOR: '#FF0000'
+          SLACK_ICON_EMOJI: ⚠️
+          SLACK_TITLE: ${{ steps.set_slack_channel.outputs.SLACK_TITLE }}
+          SLACK_MESSAGE: ${{ steps.set_slack_channel.outputs.SLACK_MESSAGE }}
+          SLACK_USERNAME: Github Deploy Monitor
+          SLACK_WEBHOOK: ${{ steps.set_slack_channel.outputs.SLACK_WEBHOOK }}

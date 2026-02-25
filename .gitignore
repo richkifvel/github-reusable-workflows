@@ -1,0 +1,16 @@
+
+policy/
+
+# .NET build files
+bin
+obj
+
+# IDE files
+.idea
+*dotSettings.user
+
+# python projects
+__pycache__
+
+# vscode local settings
+.vscode

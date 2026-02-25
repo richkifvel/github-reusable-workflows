@@ -1,0 +1,308 @@
+Comment: BaselineRoll - Update Baselines from Check Process Completed Successfully Event
+TimeoutSeconds: 7200
+StartAt: Start Baseline Roll
+States:
+  Start Baseline Roll:
+    Type: Task
+    Next: Is Baseline Roll Valid
+    Resource: arn:aws:states:::lambda:invoke
+    OutputPath: $.Payload
+    Parameters:
+      FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-StartBaselineRoll:$LATEST
+      Payload.$: "$"
+    Retry:
+      - ErrorEquals:
+          - Lambda.ServiceException
+          - Lambda.AWSLambdaException
+          - Lambda.SdkClientException
+          - Lambda.TooManyRequestsException
+          - States.Timeout
+        IntervalSeconds: 2
+        MaxAttempts: 6
+        BackoffRate: 2
+    Catch:
+      - ErrorEquals: ["States.ALL"]
+        Next: Fail Baseline Roll
+    TimeoutSeconds: 900
+  Is Baseline Roll Valid:
+    Type: Choice
+    Choices:
+      - Variable: "$.ValidationStatus"
+        StringEquals: "Invalid"
+        Next: Success
+        Comment: Validation Status not successful
+    Default: Get Feature Flags
+  Get Feature Flags:
+    Type: Task
+    Resource: "arn:aws:states:::dynamodb:getItem"
+    Parameters:
+      TableName: "tenantcatalog"
+      Key:
+        ConfigName:
+          S: "Pretrade"
+    Next: Should Construct Plans In Pretrade
+    ResultSelector:
+      FeatureFlags.$: "$.Item.ConfigValue.M"
+    ResultPath: "$.TenantCatalog"
+    Retry:
+      - ErrorEquals:
+          - States.ALL
+        BackoffRate: 2
+        IntervalSeconds: 1
+        Comment: "Retry dynamo on failure"
+        MaxAttempts: 5
+        JitterStrategy: "FULL"
+    Catch:
+      - ErrorEquals:
+          - States.ALL
+        Comment: "Failed to get feature flag"
+        Next: Update And Import Baseline Roll Data
+    TimeoutSeconds: 30
+  Should Construct Plans In Pretrade:
+    Type: Choice
+    Choices:
+      - And:
+          - Variable: "$.TenantCatalog.FeatureFlags.ConstructPlansInPretrade"
+            IsPresent: true
+          - Variable: "$.TenantCatalog.FeatureFlags.ConstructPlansInPretrade.BOOL"
+            IsPresent: true
+          - Variable: "$.TenantCatalog.FeatureFlags.ConstructPlansInPretrade.BOOL"
+            BooleanEquals: true
+        Next: Success
+    Default: Update And Import Baseline Roll Data
+  Update And Import Baseline Roll Data:
+    Type: Parallel
+    Next: Using Asset Based Approach?
+    ResultPath: null #Pass the input directly to the output
+    Retry:
+      - ErrorEquals:
+          - States.ALL
+        IntervalSeconds: 2
+        MaxAttempts: 6
+        BackoffRate: 2
+    Catch: # Fail if any parallel state fails
+      - ErrorEquals: ["States.ALL"]
+        Next: Fail Baseline Roll
+    Branches:
+      - StartAt: Import Check Process Plans
+        Comment: Not ignoring MissingTimeout for this test explicitly
+        States:
+          Import Check Process Plans:
+            Type: Task
+            Next: Import Rule Approvals
+            Resource: arn:aws:states:::lambda:invoke
+            OutputPath: $.Payload
+            Parameters:
+              FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-PlanImporter:$LATEST
+              Payload:
+                BaselineRollId.$: "$.BaselineRollId"
+                CheckProcessId.$: "$.CheckProcessId"
+                SnapshotTime.$: "$.SnapshotTime"
+            Retry:
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                  - States.Timeout
+                IntervalSeconds: 2
+                MaxAttempts: 6
+                BackoffRate: 2
+            TimeoutSeconds: 900
+          Import Rule Approvals:
+            Type: Task
+            End: true
+            Resource: arn:aws:states:::lambda:invoke
+            OutputPath: $.Payload
+            Parameters:
+              FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-RuleStatusImporter:$LATEST
+              Payload:
+                RuleVersionIdsToRun.$: "$.RulesToRun"
+            Retry:
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                  - States.Timeout
+                IntervalSeconds: 2
+                MaxAttempts: 6
+                BackoffRate: 2
+            TimeoutSeconds: 900
+      - StartAt: Import Portfolio Snapshots
+        States:
+          Import Portfolio Snapshots:
+            Type: Task
+            Next: Fetch S3 Portfolio Snapshot Paths
+            Resource: arn:aws:states:::lambda:invoke
+            OutputPath: $.Payload
+            Parameters:
+              FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-PortfolioImporter:$LATEST
+              Payload:
+                BaselineRollId.$: "$.BaselineRollId"
+                CheckProcessId.$: "$.CheckProcessId"
+            Retry:
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                IntervalSeconds: 2
+                MaxAttempts: 6
+                BackoffRate: 2
+          Fetch S3 Portfolio Snapshot Paths:
+            Type: Task
+            Next: Import Batch Asset Files
+            Resource: arn:aws:states:::lambda:invoke
+            OutputPath: $.Payload
+            Parameters:
+              FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-FetchBatchAssetPaths:$LATEST
+              Payload:
+                BaselineRollId.$: "$.BaselineRollId"
+            Retry:
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                IntervalSeconds: 2
+                MaxAttempts: 6
+                BackoffRate: 2
+          Import Batch Asset Files:
+            Type: Map
+            End: true
+            ItemsPath: "$.BatchAssetPaths"
+            Parameters:
+              BatchAssetPath.$: "$$.Map.Item.Value"
+              BaselineRollId.$: "$.BaselineRollId"
+            MaxConcurrency: 25
+            Iterator:
+              StartAt: Process Single Batch Asset File
+              States:
+                Process Single Batch Asset File:
+                  Type: Task
+                  End: true
+                  Resource: arn:aws:states:::lambda:invoke
+                  Parameters:
+                    FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-BaselineAssetImporter:$LATEST
+                    Payload:
+                      BaselineRollId.$: "$.BaselineRollId"
+                      BatchAssetPath.$: "$.BatchAssetPath"
+                  Catch:
+                    - ErrorEquals: [ "States.ALL" ]
+                      Next: Catch And Finish
+                Catch And Finish:
+                  Type: Pass
+                  End: true
+      - StartAt: Update Baselines
+        States:
+          Update Baselines:
+            Type: Task
+            End: true
+            Resource: arn:aws:states:::lambda:invoke
+            OutputPath: $.Payload
+            Parameters:
+              FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-UpdateBaselines:$LATEST
+              Payload:
+                BaselineRollId.$: "$.BaselineRollId"
+                CheckProcessId.$: "$.CheckProcessId"
+            Retry:
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                IntervalSeconds: 2
+                MaxAttempts: 6
+                BackoffRate: 2
+  Using Asset Based Approach?:
+    Type: Choice
+    Choices:
+      - And:
+          - Variable: "$.TenantCatalog.FeatureFlags.UseAssetsInResultCalculation"
+            IsPresent: true
+          - Variable: "$.TenantCatalog.FeatureFlags.UseAssetsInResultCalculation.BOOL"
+            IsPresent: true
+          - Variable: "$.TenantCatalog.FeatureFlags.UseAssetsInResultCalculation.BOOL"
+            BooleanEquals: true
+        Next: Replay Newer Orders
+    Default: Complete Baseline Roll
+  Replay Newer Orders:
+    Type: Task
+    Next: Is Baseline Up To Date?
+    Resource: arn:aws:states:::lambda:invoke
+    OutputPath: $.Payload
+    Parameters:
+      FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-ReplayNewerOrders:$LATEST
+      Payload:
+        BaselineRollId.$: "$.BaselineRollId"
+    Retry:
+      - ErrorEquals:
+          - Lambda.ServiceException
+          - Lambda.AWSLambdaException
+          - Lambda.SdkClientException
+          - Lambda.TooManyRequestsException
+          - States.Timeout
+        IntervalSeconds: 2
+        MaxAttempts: 6
+        BackoffRate: 2
+    Catch: # Fail if any parallel state fails
+      - ErrorEquals: ["States.ALL"]
+        Next: Fail Baseline Roll
+    TimeoutSeconds: 900
+  Is Baseline Up To Date?:
+    Type: Choice
+    Choices:
+      - Variable: "$.NumberOfOrdersReplayed"
+        NumericEquals: 0
+        Next: Success
+        Comment: No new Orders replayed, Baseline is up to date.
+    Default: Replay Newer Orders
+  Complete Baseline Roll:
+    Type: Task
+    Next: Success
+    Resource: arn:aws:states:::lambda:invoke
+    OutputPath: $.Payload
+    Parameters:
+      FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-CompleteBaselineRoll:$LATEST
+      Payload:
+        BaselineRollId.$: "$.BaselineRollId"
+    Retry:
+      - ErrorEquals:
+          - Lambda.ServiceException
+          - Lambda.AWSLambdaException
+          - Lambda.SdkClientException
+          - Lambda.TooManyRequestsException
+          - States.Timeout
+        IntervalSeconds: 2
+        MaxAttempts: 6
+        BackoffRate: 2
+    Catch:
+      - ErrorEquals: ["States.ALL"]
+        Next: Fail Baseline Roll
+    TimeoutSeconds: 900
+  Fail Baseline Roll:
+    Type: Task
+    Next: Fail
+    Resource: arn:aws:states:::lambda:invoke
+    OutputPath: $.Payload
+    Parameters:
+      FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-FailBaselineRoll:$LATEST
+      Payload:
+        BaselineRollId.$: "$.BaselineRollId"
+    Retry:
+      - ErrorEquals:
+          - Lambda.ServiceException
+          - Lambda.AWSLambdaException
+          - Lambda.SdkClientException
+          - Lambda.TooManyRequestsException
+          - States.Timeout
+        IntervalSeconds: 2
+        MaxAttempts: 6
+        BackoffRate: 2
+    TimeoutSeconds: 900
+  Fail:
+    Type: Fail
+  Success:
+    Type: Succeed
+    Comment: Baseline Roll completed or request does not meet requirements for trigger

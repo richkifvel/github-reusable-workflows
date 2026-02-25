@@ -1,0 +1,103 @@
+name: Validate Serverless
+
+env:
+  AWS_REGION: eu-west-1
+  TENANT_CATALOG_ACCOUNT_ID: 418912382723
+
+on:
+  workflow_call:
+    inputs:
+      WORKING_DIR:
+        required: false
+        description: "The directory that contains your serverless.yml. Defaults to the repo root"
+        type: string
+      TEST_ACCOUNT_ID:
+        required: true
+        description: "ID of an AWS account to test against."
+        type: string
+      TENANT_CATALOG:
+        required: false
+        description: Should we pull a copy of Tenant Catalog for the specified tenant?
+        type: boolean
+        default: true
+      TENANT:
+        required: false
+        description: Name of a Tenant to test against. Will likely match the account in TEST_ACCOUNT_ID.
+        type: string
+      USE_COMMON_DEPLOYMENT_ROLE:
+        required: false
+        description: Should we use the common deployment role rather than a per-service one.
+        default: false
+        type: boolean
+    secrets:
+      NPM_TOKEN:
+        description: "Token for NPM. You can use secrets.NPM_TOKEN"
+        required: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    name: Validate Serverless
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: 'https://registry.npmjs.org'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Setup .yarnrc.yml
+        run: |
+          yarn config set npmScopes.fundapps.npmRegistryServer "https://registry.npmjs.org"
+          yarn config set npmScopes.fundapps.npmAlwaysAuth true
+          yarn config set npmScopes.fundapps.npmAuthToken $NPM_TOKEN
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}                
+      - name: Set IAM session name
+        id: set-iam-session-name
+        env:
+          WORKFLOW_NAME: ${{ github.workflow }}
+        run: echo "WORKFLOW_NAME=$(echo $WORKFLOW_NAME | sed 's/ /-/g')" >> $GITHUB_OUTPUT
+      - name: Configure AWS credentials for per-service deployment role
+        if: ${{ !inputs.USE_COMMON_DEPLOYMENT_ROLE }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ inputs.TEST_ACCOUNT_ID }}:role/hammond-deploy-${{ inputs.TENANT }}
+          role-session-name: ${{ github.event.repository.name }}@${{ steps.set-iam-session-name.outputs.WORKFLOW_NAME }}
+      - name: Configure AWS credentials for common deployment role
+        if: ${{ inputs.USE_COMMON_DEPLOYMENT_ROLE }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ inputs.TEST_ACCOUNT_ID }}:role/hammond-deploy
+          role-session-name: ${{ github.event.repository.name }}@${{ steps.set-iam-session-name.outputs.WORKFLOW_NAME }}  
+      - name: Setup python
+        if: ${{ inputs.TENANT_CATALOG }}
+        working-directory: ${{ inputs.WORKING_DIR }}
+        run: |
+          python3 -m venv .
+          bin/pip install boto3
+      - name: Create tenant-catalog json to validate
+        if: ${{ inputs.TENANT_CATALOG }}
+        working-directory: ${{ inputs.WORKING_DIR }}
+        run: |
+          bin/python -c "
+          import boto3
+          import json
+          tenant = '${{ inputs.TENANT }}'
+          lambda_client = boto3.client('lambda')
+          payload = {'action': 'single_tenant', 'tenant': tenant}
+          response = lambda_client.invoke(FunctionName='arn:aws:lambda:eu-west-1:${{ env.TENANT_CATALOG_ACCOUNT_ID }}:function:tenantcatalog-reader:latest', InvocationType='RequestResponse', Payload=json.dumps(payload))
+          config = json.loads(response['Payload'].read().decode('utf-8'))
+          with open('tenant-catalog.json', 'w') as json_file:
+              json.dump(config[tenant], json_file, indent=4)"
+      - name: Serverless validate
+        working-directory: ${{ inputs.WORKING_DIR }}
+        run: |
+          yarn install 2> >(grep -v warning 1>&2)
+          yarn run serverless print
+        env:
+          TENANT: ${{ inputs.TENANT }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+  

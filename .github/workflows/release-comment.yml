@@ -1,0 +1,41 @@
+name: Add Release Created Comment To PR
+
+on:
+  workflow_call:
+    inputs:
+      application-name:
+        description: 'Name of the application (Name in Hammond)'
+        required: true
+        type: string
+      demo-name:
+        description: 'Name of the demo tenant to put as a default in the comment e.g. demo-jack-next'
+        required: false
+        type: string
+      version-number:
+        description: 'Version number to deploy - how you output the version in your repo'
+        required: true
+        type: string
+      issue-number:
+        description: 'PR number to add comment to'
+        required: false
+        type: string
+
+jobs:
+  comment:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create or Update comment
+        if: (github.ref != 'refs/heads/main') && (github.ref != 'refs/heads/master')
+        uses: fundapps/github-workflows/.github/actions/create-or-update-comment@v2.2.0
+        with:
+          find: 'New Release Created'
+          issue-number: ${{ github.event.pull_request.number || inputs.issue-number }}
+          body: |
+            🚀 New Release Created for ${{ inputs.application-name }}: ${{ inputs.version-number }}   
+            Deploy with Hammond: 
+            ```
+            hmnd deploy tenant --tenants ${{inputs.demo-name}} --application ${{ inputs.application-name }} --version ${{ inputs.version-number }}
+
+            You can skip the pipeline next time and use hmnd local to deploy directly from your machine, e.g. hmnd local -t ${{inputs.demo-name}} -r lambda-name
+            ```
+        continue-on-error: true

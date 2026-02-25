@@ -1,0 +1,209 @@
+Comment: BaselineRoll - Update Baselines from Check Process Completed Successfully Event
+StartAt: Start Baseline Roll
+States:
+  Start Baseline Roll:
+    Type: Task
+    Next: Is Baseline Roll Valid
+    Resource: arn:aws:states:::lambda:invoke
+    OutputPath: $.Payload
+    Parameters:
+      FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-StartBaselineRoll:$LATEST
+      Payload.$: "$"
+    Retry:
+      - ErrorEquals:
+          - Lambda.ServiceException
+          - Lambda.AWSLambdaException
+          - Lambda.SdkClientException
+          - Lambda.TooManyRequestsException
+        IntervalSeconds: 2
+        MaxAttempts: 6
+        BackoffRate: 2
+    Catch:
+      - ErrorEquals: ["States.ALL"]
+        Next: Fail Baseline Roll
+  Is Baseline Roll Valid:
+    Type: Choice
+    Choices:
+    - Variable: "$.ValidationStatus"
+      StringEquals: "Invalid"
+      Next: Success
+      Comment: Validation Status not successful
+    Default: Update And Import Baseline Roll Data
+  Update And Import Baseline Roll Data:
+    Type: Parallel
+    Next: Complete Baseline Roll
+    ResultPath: null #Pass the input directly to the output
+    Catch: # Fail if any parallel state fails
+      - ErrorEquals: ["States.ALL"]
+        Next: Fail Baseline Roll
+    Branches:
+    - StartAt: Import Check Process Plans
+      States:
+        Import Check Process Plans:
+          Type: Task
+          Next: Import Rule Approvals
+          Resource: arn:aws:states:::lambda:invoke
+          OutputPath: $.Payload
+          Parameters:
+            FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-PlanImporter:$LATEST
+            Payload:
+              BaselineRollId.$: "$.BaselineRollId"
+              CheckProcessId.$: "$.CheckProcessId"
+              SnapshotTime.$: "$.SnapshotTime"
+          Retry:
+            - ErrorEquals:
+                - Lambda.ServiceException
+                - Lambda.AWSLambdaException
+                - Lambda.SdkClientException
+                - Lambda.TooManyRequestsException
+              IntervalSeconds: 2
+              MaxAttempts: 6
+              BackoffRate: 2
+        Import Rule Approvals:
+          Type: Task
+          End: true
+          Resource: arn:aws:states:::lambda:invoke
+          OutputPath: $.Payload
+          Parameters:
+            FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-RuleStatusImporter:$LATEST
+            Payload:
+              RuleVersionIdsToRun.$: "$.RulesToRun"
+          Retry:
+            - ErrorEquals:
+                - Lambda.ServiceException
+                - Lambda.AWSLambdaException
+                - Lambda.SdkClientException
+                - Lambda.TooManyRequestsException
+              IntervalSeconds: 2
+              MaxAttempts: 6
+              BackoffRate: 2
+    - StartAt: Import Portfolio Snapshots
+      States:
+        Import Portfolio Snapshots:
+            Type: Task
+            Next: Fetch S3 Portfolio Snapshot Paths
+            Resource: arn:aws:states:::lambda:invoke
+            OutputPath: $.Payload
+            Parameters:
+              FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-PortfolioImporter:$LATEST
+              Payload:
+                BaselineRollId.$: "$.BaselineRollId"
+                CheckProcessId.$: "$.CheckProcessId"
+            Retry:
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                IntervalSeconds: 2
+                MaxAttempts: 6
+                BackoffRate: 2
+        Fetch S3 Portfolio Snapshot Paths:
+          Type: Task
+          Next: Import Batch Asset Files
+          Resource: arn:aws:states:::lambda:invoke
+          OutputPath: $.Payload
+          Parameters:
+            FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-FetchBatchAssetPaths:$LATEST
+            Payload:
+              BaselineRollId.$: "$.BaselineRollId"
+          Retry:
+            - ErrorEquals:
+                - Lambda.ServiceException
+                - Lambda.AWSLambdaException
+                - Lambda.SdkClientException
+                - Lambda.TooManyRequestsException
+              IntervalSeconds: 2
+              MaxAttempts: 6
+              BackoffRate: 2
+        Import Batch Asset Files:
+          Type: Map
+          End: true
+          ItemsPath: "$.BatchAssetPaths"
+          Parameters:
+            BatchAssetPath.$: "$$.Map.Item.Value"
+            BaselineRollId.$: "$.BaselineRollId"
+          MaxConcurrency: 25
+          Iterator:
+            StartAt: Process Single Batch Asset File
+            States:
+              Process Single Batch Asset File:
+                Type: Task
+                End: true
+                Resource: arn:aws:states:::lambda:invoke
+                Parameters:
+                    FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-BaselineAssetImporter:$LATEST
+                    Payload:
+                      BaselineRollId.$: "$.BaselineRollId"
+                      BatchAssetPath.$: "$.BatchAssetPath"
+                Catch:
+                  - ErrorEquals: [ "States.ALL" ]
+                    Next: Catch And Finish
+              Catch And Finish:
+                Type: Pass
+                End: true
+    - StartAt: Update Baselines
+      States:
+        Update Baselines:
+            Type: Task
+            End: true
+            Resource: arn:aws:states:::lambda:invoke
+            OutputPath: $.Payload
+            Parameters:
+              FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-UpdateBaselines:$LATEST
+              Payload:
+                BaselineRollId.$: "$.BaselineRollId"
+                CheckProcessId.$: "$.CheckProcessId"
+            Retry:
+              - ErrorEquals:
+                  - Lambda.ServiceException
+                  - Lambda.AWSLambdaException
+                  - Lambda.SdkClientException
+                  - Lambda.TooManyRequestsException
+                IntervalSeconds: 2
+                MaxAttempts: 6
+                BackoffRate: 2
+  Complete Baseline Roll:
+    Type: Task
+    Next: Success
+    Resource: arn:aws:states:::lambda:invoke
+    OutputPath: $.Payload
+    Parameters:
+      FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-CompleteBaselineRoll:$LATEST
+      Payload:
+        BaselineRollId.$: "$.BaselineRollId"
+    Retry:
+      - ErrorEquals:
+          - Lambda.ServiceException
+          - Lambda.AWSLambdaException
+          - Lambda.SdkClientException
+          - Lambda.TooManyRequestsException
+        IntervalSeconds: 2
+        MaxAttempts: 6
+        BackoffRate: 2
+    Catch: # Fail if any parallel state fails
+      - ErrorEquals: ["States.ALL"]
+        Next: Fail Baseline Roll
+  Fail Baseline Roll:
+    Type: Task
+    Next: Fail
+    Resource: arn:aws:states:::lambda:invoke
+    OutputPath: $.Payload
+    Parameters:
+      FunctionName: arn:aws:lambda:${aws:region}:${aws:accountId}:function:pretrade-${self:custom.stage}-FailBaselineRoll:$LATEST
+      Payload:
+        BaselineRollId.$: "$.BaselineRollId"
+    Retry:
+      - ErrorEquals:
+          - Lambda.ServiceException
+          - Lambda.AWSLambdaException
+          - Lambda.SdkClientException
+          - Lambda.TooManyRequestsException
+        IntervalSeconds: 2
+        MaxAttempts: 6
+        BackoffRate: 2
+  Fail:
+    Type: Fail
+  Success:
+    Type: Succeed
+    Comment: Baseline Roll completed or request does not meet requirements for trigger

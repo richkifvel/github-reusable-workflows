@@ -1,0 +1,250 @@
+name: Step Function Testing
+
+on:
+  workflow_call:
+    inputs:
+      STATE_MACHINE:
+        required: true
+        description: "The name of the state machine as per your mocks file"
+        type: string
+      WORKING_DIR:
+        required: true
+        description: "The directory that contains your docker-compose.yml, step function inputs, mocks and definition"
+        type: string
+      MOCK_FILE_NAME:
+        required: false
+        default: "step-mocks.json"
+        description: "Specify the name of the file containing your mock data"
+        type: string
+      DEFINITION_FILE_NAME:
+        required: false
+        default: "step.asl.json"
+        description: "Specify the name of the file containing your step function definition"
+        type: string
+      INPUTS_FILE_NAME:
+        required: false
+        default: "step-inputs.json"
+        description: "Specify the name of the file containing your input data"
+        type: string
+
+jobs:
+  get-test-cases:
+    runs-on: ubuntu-latest
+    outputs:
+      testcases: ${{ steps.generate-matrix.outputs.testcases }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+      - name: Generate Matrix
+        id: generate-matrix
+        run: |
+          TESTCASES=$(cat ${{ inputs.WORKING_DIR }}/${{ inputs.MOCK_FILE_NAME }} | jq -c --arg StateMachine ${{ inputs.STATE_MACHINE }} '.StateMachines[$StateMachine].TestCases | keys')
+          echo "testcases=${TESTCASES}" >> $GITHUB_OUTPUT
+  run-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        testcase: ${{ fromJSON(needs.get-test-cases.outputs.testcases) }}
+    needs:
+      - get-test-cases
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v3
+    - name: bring up state-machine docker
+      working-directory: ${{ inputs.WORKING_DIR }}
+      run: |
+        docker compose up -d
+    - name: configure fake AWS credentials for the AWS CLI
+      run: |
+        aws --profile default configure set aws_access_key_id AKIAIOSFODNN7EXAMPLE
+        aws --profile default configure set aws_secret_access_key wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+    - name: create state machine in docker
+      id: docker-state-machine
+      working-directory: ${{ inputs.WORKING_DIR }}
+      run: |
+        if [[ ${{ inputs.DEFINITION_FILE_NAME }} == *.yml || ${{ inputs.DEFINITION_FILE_NAME }} == *.yaml ]]
+        then
+          definition=$(yq -o=json '.' ${{ inputs.DEFINITION_FILE_NAME }})
+        else
+          definition=$(cat ${{ inputs.DEFINITION_FILE_NAME }})
+        fi
+        stateMachineArn=$(aws --region us-east-1 stepfunctions --endpoint-url http://localhost:8083 create-state-machine --definition "$definition" --name "${{ inputs.STATE_MACHINE }}" --role-arn "arn:aws:iam::012345678901:role/DummyRole" | jq '.stateMachineArn')
+        echo "stateMachineArn=${stateMachineArn}" >> $GITHUB_OUTPUT
+    - name: execute state machine
+      id: execute-sfn
+      working-directory: ${{ inputs.WORKING_DIR }}
+      run: |
+        executionArn=$(aws --region us-east-1 \
+        stepfunctions --endpoint http://localhost:8083 \
+        start-execution --name ${{ matrix.testcase }} \
+        --input "$(cat ${{ inputs.INPUTS_FILE_NAME }} | jq --arg testcase ${{ matrix.testcase }} '.[$testcase].input')" \
+        --state-machine ${{ steps.docker-state-machine.outputs.stateMachineArn }}#${{ matrix.testcase }} | jq '.executionArn'); \
+        echo "executionArn=${executionArn}" >> $GITHUB_OUTPUT
+    - name: wait for execution to complete
+      id: wait-for-execution
+      working-directory: ${{ inputs.WORKING_DIR }}
+      run: |
+        testcasewait=$(cat ${{ inputs.INPUTS_FILE_NAME }} | jq -r --arg testcase ${{ matrix.testcase }} '.[$testcase].WaitTime')
+        unexpectedtaskstates=$(cat ${{ inputs.INPUTS_FILE_NAME }} | jq -r --arg testcase ${{ matrix.testcase }} '.[$testcase] | select(.unexpectedTaskStatesEntered != null) | .unexpectedTaskStatesEntered[]' | tr '\n' ' ')
+        if [ "$testcasewait" == "null" ]; then
+          testcasewait=30
+        fi
+        dt=$(date +%s)
+        dtend=$(($dt + $testcasewait))
+        executionStatus="RUNNING"
+        while [ $dt -le $dtend ] && [ "$executionStatus" = "RUNNING" ]; do
+          echo "$(($dtend - $dt)) seconds remaining..."
+          sleep 10
+          execution=$(aws --region us-east-1 \
+            stepfunctions --endpoint http://localhost:8083 \
+            describe-execution \
+            --execution-arn ${{ steps.execute-sfn.outputs.executionArn }} | jq -c )
+          executiondetails=$(aws --region us-east-1 \
+            stepfunctions --endpoint http://localhost:8083 \
+            get-execution-history \
+            --execution-arn ${{ steps.execute-sfn.outputs.executionArn }} | jq -c )
+          executionStatus=$(echo $execution | jq -r .status)
+          statesEntered=$(echo $executiondetails | jq '.events[] | select(.stateEnteredEventDetails != null) | .stateEnteredEventDetails.name' | tr '\n' ' ')
+          dt=$(date +%s)
+        done
+        echo "execution=${execution}" >> $GITHUB_OUTPUT
+        echo "executiondetails=${executiondetails}" >> $GITHUB_OUTPUT
+        echo "executionStatus=${executionStatus}" >> $GITHUB_OUTPUT
+        echo "statesEntered=${statesEntered}" >> $GITHUB_OUTPUT
+        echo "unexpectedtaskstates=${unexpectedtaskstates}" >> $GITHUB_OUTPUT
+        echo "unexpectedtaskstatecount=:$(wc -l <<<$unexpectedtaskstates)" >> $GITHUB_OUTPUT
+    - name: check Happy Path
+      id: check-happy-path
+      continue-on-error: true
+      if: ${{ startsWith(matrix.testcase, 'Happy') }}
+      working-directory: ${{ inputs.WORKING_DIR }}
+      run: |
+        failures=0
+        case "${{ steps.wait-for-execution.outputs.executionStatus }}" in
+          "SUCCEEDED")
+            echo "Testcase ${{ matrix.testcase }}  was expected to succeed and it succeeded. Successful success."
+            ;;
+          "FAILED")
+            echo "Testcase ${{ matrix.testcase }}  was expected to succeed and it failed. Failing success."
+            echo "Testcase ${{ matrix.testcase }}  was expected to succeed and it failed. Failing success." >> failures.txt
+            echo $executiondetails | jq '.events[] | select(.type=="ExecutionFailed")'
+            echo $executiondetails | jq '.events[] | select(.type=="ExecutionFailed")' >> failures.txt
+            failures=$((failures+1))
+            ;;
+          *)
+            echo "Testcase ${{ matrix.testcase }} finished with status ${{ steps.wait-for-execution.outputs.executionStatus }} unexpectedly."
+            echo "Testcase ${{ matrix.testcase }} finished with status ${{ steps.wait-for-execution.outputs.executionStatus }} unexpectedly." >> failures.txt
+            failures=$((failures+1))
+            ;;
+        esac
+        echo "failures=${failures}" >> $GITHUB_OUTPUT
+        if [ "$failures" -gt "0" ]; then
+          exit 1
+        fi
+    - name: check Unhappy Path
+      id: check-unhappy-path
+      if: ${{ startsWith(matrix.testcase, 'Unhappy') }}
+      continue-on-error: true
+      working-directory: ${{ inputs.WORKING_DIR }}
+      run: |
+        failures=0
+        case "${{ steps.wait-for-execution.outputs.executionStatus }}" in
+          "FAILED")
+            if [ "$failurestepid" = "null" ]; then
+              echo "Testcase ${{ matrix.testcase }} failed as expected. Consider adding a FailureStepId to the testcase in ${{ inputs.INPUTS_FILE_NAME }}"
+            else
+              faileventpreviousstepid=$(echo $executiondetails | jq '.events[] | select(.type=="ExecutionFailed") | .previousEventId')
+              if [ "$faileventpreviousstepid" = "$failurestepid" ]; then
+                echo "Testcase ${{ matrix.testcase }} was expected to fail at step $failurestepid and it did. Successful failure."
+              else
+                echo "Testcase ${{ matrix.testcase }} did not fail as expected. Was expecting the failure step to be $failurestepid but got $faileventpreviousstepid"
+                echo "Testcase ${{ matrix.testcase }} did not fail as expected. Was expecting the failure step to be $failurestepid but got $faileventpreviousstepid" >> failures.txt
+                echo $executiondetails | jq '.events[] | select(.type=="ExecutionFailed")'
+                echo $executiondetails | jq '.events[] | select(.type=="ExecutionFailed")' >> failures.txt
+                failures=$((failures+1))
+              fi
+            fi
+            ;;
+          "SUCCEEDED")
+            echo "Testcase ${{ matrix.testcase }}  was expected to fail and it succeeded. Failing success."
+            failures=$((failures+1))
+            ;;
+          *)
+            echo "Testcase ${{ matrix.testcase }} finished with status ${{ steps.wait-for-execution.outputs.executionStatus }} unexpectedly."
+            failures=$((failures+1))
+            ;;
+        esac
+        echo "failures=${failures}" >> $GITHUB_OUTPUT
+        if [ "$failures" -gt "0" ]; then
+          exit 1
+        fi
+    - name: check unexpectedTaskStatesEntered
+      id: check-unexpectedTaskStatesEntered
+      working-directory: ${{ inputs.WORKING_DIR }}
+      continue-on-error: true
+      if: ${{ steps.wait-for-execution.outputs.unexpectedtaskstatecount > 0 }}
+      run: |
+        failures=0
+        for stateEntered in ${{ steps.wait-for-execution.outputs.statesEntered }}; do
+          for unexpectedTaskState in ${{ steps.wait-for-execution.outputs.unexpectedtaskstates }}; do
+            if [ "$stateEntered" = "$unexpectedTaskState" ]; then
+              echo "Testcase ${{ matrix.testcase }} finished with unexpected state $stateEntered"
+              echo "Testcase ${{ matrix.testcase }} finished with unexpected state $stateEntered" >> failures.txt
+              failures=$((failures+1))
+            fi
+          done
+        done
+        echo "failures=${failures}" >> $GITHUB_OUTPUT
+        if [ "$failures" -gt "0" ]; then
+          exit 1
+        fi
+    - name: Steps to file
+      working-directory: ${{ inputs.WORKING_DIR }}
+      run: |
+        cat <<EOF > steps.json
+        ${{ toJson(steps) }}
+        EOF
+    - name: Check step failures
+      working-directory: ${{ inputs.WORKING_DIR }}
+      env:
+        EXECUTION_STATUS: ${{ steps.wait-for-execution.outputs.executionStatus }}
+      run: |
+        if [ -f failures.txt ]; then
+          echo ${EXECUTION_STATUS}
+          failedsteps="$(jq -r '. | to_entries[] | select(.value.outcome == "failure") | .key' steps.json)"
+          echo "test failures were detected in the following steps:"
+          echo "$failedsteps"
+          echo ""
+          echo "Please see below for a summary of test failures."
+          cat failures.txt
+          exit 1
+        fi
+    - name: Find Comment
+      uses: peter-evans/find-comment@v2
+      if: failure() && steps.check-step-failures.outcome == 'failure'
+      id: find-comment
+      with:
+        issue-number: ${{ github.event.pull_request.number }}
+        comment-author: 'github-actions[bot]'
+        body-includes: "#### ${{ github.workflow }} failures:"
+    - id: get-comment-body
+      if: failure() && steps.check-step-failures.outcome == 'failure'
+      working-directory: ${{ inputs.WORKING_DIR }}
+      run: |
+        body="$(cat failures.txt)"
+        body="${body//'%'/'%25'}"
+        body="${body//$'\n'/'%0A'}"
+        body="${body//$'\r'/'%0D'}"
+        echo "body=${body}" >> $GITHUB_OUTPUT
+    - name: Create or Update Release Comment
+      uses: peter-evans/create-or-update-comment@v2
+      if: failure() && steps.check-step-failures.outcome == 'failure'
+      with:
+        comment-id: ${{ steps.find-comment.outputs.comment-id }}
+        issue-number: ${{ github.event.pull_request.number }}
+        body: |
+          #### ${{ github.workflow }} failures:
+
+          ${{ steps.get-comment-body.outputs.body }}
+        edit-mode: replace

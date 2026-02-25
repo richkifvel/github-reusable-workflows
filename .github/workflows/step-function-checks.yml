@@ -1,0 +1,89 @@
+name: Step Function Checks
+
+on:
+  workflow_call:
+    inputs:
+      pull_request_sha_hash:
+        required: true
+        type: string
+        description: |
+          The SHA hash (usually of a pull request) that the GitHub annotations will be applied to.
+          From a GitHub action this can be obtained with github.event.pull_request.head.sha for example.
+      state_machine_asl_directories:
+        required: false
+        type: string
+        description: |
+          One or more paths to directories which contain State Machines in Amazon States Language.
+          All files matching the *.json, *.yaml or *.yml in that directory (and not subdirectories) will be included.
+      state_machine_asl_files:
+        required: false
+        type: string
+        description: |
+          One or more paths to files which contain State Machines in Amazon States Language.
+      state_machine_asl_patterns:
+        required: false
+        type: string
+        description: |
+          One or more patterns of paths which match State Machines in Amazon States Language.
+          E.g path/to/step-functions/some-prefix*.json
+      excluded_paths:
+        required: false
+        type: string
+        description: |
+          One or more paths prefixes which will be excluded from processing.
+      template_substitutions:
+        required: false
+        type: string
+        description: |
+          eplaces substrings in the State Machine JSON with the provided value.
+          E.g a=b c=d or ""some thing=some other thing"" if you need to replace substrings with spaces.
+          Warning: Templating values across multiple lines will lead to misalignment of annotations.
+      ignore:
+        required: false
+        type: string
+        description: |
+          List of kinds of warnings that will be ignored.
+      version:
+        required: false
+        type: string
+        default: ""
+        description: |
+          The version of the Step Function Checker .NET solution which will be downloaded.
+          This is distinct from the GitHub Action's version.
+          The default of an empty string is the latest version.
+    secrets:
+      CROSS_REPO_TOKEN:
+        required: true
+
+jobs:
+  check-step-functions:
+    timeout-minutes: 4
+    runs-on: ubuntu-latest
+    permissions:
+      checks: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download
+        run: |
+          gh release --repo fundapps/github-workflows download ${{ inputs.version }} --pattern StepFunctionChecks.zip
+          unzip StepFunctionChecks.zip
+
+        env:
+          GITHUB_TOKEN: ${{ secrets.CROSS_REPO_TOKEN }}
+      - name: Run
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $CheckStepExpression="dotnet run --project StepFunctionChecks -- " `
+          + " --pull-request-sha-hash " + " ${{ inputs.pull_request_sha_hash }} " `
+          + $(if ('${{ inputs.state_machine_asl_directories }}') {' --state-machine-asl-directories ${{ inputs.state_machine_asl_directories }} '}) `
+          + $(if ('${{ inputs.state_machine_asl_files }}') {' --state-machine-asl-files ${{ inputs.state_machine_asl_files }} '}) `
+          + $(if ('${{ inputs.state_machine_asl_patterns }}') {' --state-machine-asl-patterns ${{ inputs.state_machine_asl_patterns }} '}) `
+          + $(if ('${{ inputs.excluded_paths }}') { '--excluded-paths ${{ inputs.excluded_paths }} '}) `
+          + $(if ('${{ inputs.ignore }}') {' --ignore ${{ inputs.ignore }}'}) `
+          + $(if ('${{ inputs.template_substitutions }}') {' --template-substitutions ${{ inputs.template_substitutions }} '}) 
+          
+          Write-Host $CheckStepExpression
+          Invoke-Expression $CheckStepExpression

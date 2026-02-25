@@ -1,0 +1,53 @@
+name: Get Rapptr version
+description: Gets the latest* Rapptr version in production
+author: FundApps
+
+inputs:
+  dd_site:
+    description: A Datadog site base URL
+    required: true
+  dd_api_key:
+    description: A Datadog API key
+    required: true
+  dd_app_key:
+    description: A Datadog application key
+    required: true
+  cross_repo_token:
+    description: Cross repo token
+    required: true
+
+outputs:
+  rapptr_version:
+    description: The latest Rapptr version in production
+    value: ${{ steps.get_rapptr_version.outputs.HighestLowestProductionRapptrVersion }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      with:
+        token: ${{ inputs.cross_repo_token }}
+        repository: fundapps/github-workflows
+        
+        # set this for easy debugging from a branch
+        # ref: sc-126101/create-get-rapptr-version-reusable-workflow 
+
+    - name: Set up Python
+      uses: actions/setup-python@v2
+      with:
+        python-version: '3.12'
+    
+    - name: Install python dependencies
+      shell: bash
+      run: |
+        ls
+        cd get_rapptr_version
+        pip install -r requirements.txt
+    
+    - id: get_rapptr_version  
+      shell: bash
+      run: |
+        ls
+        cd get_rapptr_version
+        DD_SITE="${{inputs.dd_site}}" DD_API_KEY="${{inputs.dd_api_key}}" DD_APP_KEY="${{inputs.dd_app_key}}" python main.py

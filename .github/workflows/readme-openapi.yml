@@ -1,0 +1,47 @@
+# ReadMe docs here: https://docs.readme.com/docs/rdme
+# This workflow enabes publishing open api documents to the FundApps ReadMe integration
+
+name: 🦉 Publish OpenApi to ReadMe.com
+
+# It is recommended to call this workflow on merge/push to default (main) branch
+on:
+  workflow_call:
+    inputs:
+      readme_openapi_path:
+        required: true
+        description: "The name of the state machine as per your mocks file"
+        type: string
+      readme_openapi_id:
+        required: true
+        description: "The Readme provided Id for your API. This must be stored upon initial upload of your OpenApi document (using the rdme CLI tool)"
+        type: string
+      validate_only:
+        required: false
+        default: false
+        type: boolean
+        description: "Set to true to validate your openapi spec (e.g. for PR workflows)"
+    secrets:
+      README_API_KEY:
+        required: true
+        description: "API key provided from the FundApps ReadMe account"
+
+
+jobs:
+  publish-openapi:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repo 📚
+        uses: actions/checkout@v3
+
+      - name: Validate Open Api 🤔
+        if: ${{ inputs.validate_only == true }}
+        uses: readmeio/rdme@v8
+        with:
+          rdme: openapi:validate ${{ inputs.readme_openapi_path }}
+
+      - name: Publish 🚀
+        if: ${{ inputs.validate_only == false }}
+        uses: readmeio/rdme@v8
+        with:
+          rdme: openapi ${{ inputs.readme_openapi_path }} --key=${{ secrets.README_API_KEY }} --id=${{ inputs.readme_openapi_id }} --update --version=1.0
+          # Note: --useSpecVersion uses the version in the openApi definition. We may want to change to this behaviour depending on how ReadMe versioning works!

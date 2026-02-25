@@ -1,0 +1,32 @@
+name: "Combine Dependabot PRs"
+on:
+  workflow_call:
+    inputs:
+      branch:
+        required: true
+        type: string
+      branchPrefix:
+        type: string
+        default: dependabot
+      combineBranchName:
+        type: string
+        default: dependabot-combined-prs
+    secrets:
+      token:
+        required: true
+
+jobs:
+  combine-prs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3.0.2
+      - uses: maadhattah/combine-dependabot-prs@main
+        with:
+          githubToken: ${{ secrets.token }}
+          branchPrefix: ${{ inputs.branchPrefix }}
+          mustBeGreen: true
+          allowSkipped: true
+          combineBranchName: ${{ inputs.combineBranchName }}
+          ignoreLabel: "nocombine"
+          baseBranch: ${{ inputs.branch }}
+          openPR: true

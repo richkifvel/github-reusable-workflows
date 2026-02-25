@@ -1,0 +1,26 @@
+name: 'Conventional Commit In Pull Requests'
+description: 'Check that the PR title contains a valid task type and (optionally) a task number, and label the PR based on the task type'
+author: FundApps
+
+inputs:
+  add_label:
+    description: Whether to add labels
+    required: true
+  add_scope_label:
+    description: Whether to add label for scope
+    required: false
+    default: 'false'
+  task_types:
+    description: 'An array of task types. Example: ["feat","fix","docs","test","ci","refactor","perf","chore","revert", "spike"]'
+    default: '["feat","fix","docs","test","ci","refactor","perf","chore","revert", "spike"]'
+    required: false
+
+runs:
+  using: composite
+  steps:
+    - name: PR Conventional Commit Validation
+      uses:  ytanikin/pr-conventional-commits@1.4.0
+      with:
+        task_types: ${{ inputs.task_types }}
+        add_label: ${{ inputs.add_label }}
+        add_scope_label: ${{ inputs.add_scope_label }}

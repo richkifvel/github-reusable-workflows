@@ -34,7 +34,7 @@ jobs:
       testcases: ${{ steps.generate-matrix.outputs.testcases }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v3
+        uses: actions/checkout@v6
       - name: Generate Matrix
         id: generate-matrix
         run: |
@@ -50,7 +50,7 @@ jobs:
       - get-test-cases
     steps:
     - name: Checkout
-      uses: actions/checkout@v3
+      uses: actions/checkout@v6
     - name: bring up state-machine docker
       working-directory: ${{ inputs.WORKING_DIR }}
       run: |

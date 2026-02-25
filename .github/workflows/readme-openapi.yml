@@ -35,13 +35,13 @@ jobs:
 
       - name: Validate Open Api 🤔
         if: ${{ inputs.validate_only == true }}
-        uses: readmeio/rdme@v8
+        uses: readmeio/rdme@v10
         with:
           rdme: openapi:validate ${{ inputs.readme_openapi_path }}
 
       - name: Publish 🚀
         if: ${{ inputs.validate_only == false }}
-        uses: readmeio/rdme@v8
+        uses: readmeio/rdme@v10
         with:
           rdme: openapi ${{ inputs.readme_openapi_path }} --key=${{ secrets.README_API_KEY }} --id=${{ inputs.readme_openapi_id }} --update --version=1.0
           # Note: --useSpecVersion uses the version in the openApi definition. We may want to change to this behaviour depending on how ReadMe versioning works!

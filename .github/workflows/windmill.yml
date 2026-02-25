@@ -17,7 +17,7 @@ jobs:
     outputs:
       windmill_changed: ${{ steps.windmill-changed.outputs.changed }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0 
       - uses: marceloprado/has-changed-path@v1
@@ -38,7 +38,7 @@ jobs:
         working-directory: windmill
     
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Check for wmill.yaml
         run: |

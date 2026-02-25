@@ -63,7 +63,7 @@ jobs:
       checks: write
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Download
         run: |
           gh release --repo fundapps/github-workflows download ${{ inputs.version }} --pattern StepFunctionChecks.zip

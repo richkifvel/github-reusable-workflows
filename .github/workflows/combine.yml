@@ -19,7 +19,7 @@ jobs:
   combine-prs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3.0.2
+      - uses: actions/checkout@v6
       - uses: maadhattah/combine-dependabot-prs@main
         with:
           githubToken: ${{ secrets.token }}
